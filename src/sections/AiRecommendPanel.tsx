@@ -35,6 +35,7 @@ import type {
 } from '@/types/tour';
 import {
   AI_BASE_DETAILED_REASON_ITEMS,
+  AI_RECOMMENDATION_TURN_BUDGET_MS,
   AI_RECOMMENDATION_WARM_BATCH_SIZE,
   clearAiProviderConfig,
   getAiRecommendationWarmPiece,
@@ -744,6 +745,10 @@ export function AiRecommendPanel({
           });
         },
         signal: abortController.signal,
+        // 一次用户操作的总预算：没有它时 requestAiRecommendations 内部是
+        // Infinity，手机弱网/锁屏时 fetch 可以一直挂着，面板就一直转圈，
+        // 唯一兜底是 provider 自己的 180s。超预算会走「已保留部分推荐」。
+        timeoutMs: AI_RECOMMENDATION_TURN_BUDGET_MS,
         onProgress: (progress) => {
           if (requestVersionRef.current !== requestVersion) return;
           if (progress.stage !== 'fallback') lastStageRef.current = progress.stage;

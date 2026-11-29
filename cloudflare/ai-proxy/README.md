@@ -39,6 +39,30 @@ OpenRouter :free），按序重试，带 Origin 白名单 + 每 IP 限速。
 
 通过 Worker 实时日志查看 `ai_upstream` 的跳过、试探、首个有效正文判定和耗时；不记录用户正文或 Key。流式成功仅代表已出现有效正文，不代表后续流完整。明确的 Kilo 全网关限流跨两个模型和 JSON/SSE 共享冷却；其他 429 只影响当前上游与模式。健康状态不会跨实例共享，且没有定时探测。
 
+## 日志与排障
+
+`wrangler.toml` 里开了 `[observability]`，日志会留在 Cloudflare Dashboard
+（Workers → ewg-ai-proxy → Logs）；临时盯现场仍可用：
+
+```bash
+cd cloudflare/ai-proxy
+npx wrangler tail ewg-ai-proxy --format pretty
+```
+
+三类事件：
+
+- `ai_reject`：请求没进上游就被拒。`event` 取值 `origin_blocked`（不在 Origin 白名单——手机从镜像站、
+  自定义入口或转发链接打开就是这个）、`rate_limited`（每 IP 20 次/分钟，附 `hits` / `retryAfterSec`；
+  手机 4G/5G 走 CGNAT 共享出口时最容易撞）、`bad_body`、`method_blocked`。带 `origin`、完整客户端 `ip`
+  和 UA 摘要，不带用户正文与 Key。
+- `ai_upstream`：逐个上游的尝试（原有），看 `event` / `status` / `elapsedMs`。
+- `ai_result`：一次请求的最终归属。200 带 `upstream`（命中的线路）与 `elapsedMs`；502 带 `failures`
+  （每个候选的状态）；503 带 `retryAfterSec`（全部冷却中）；499 是客户端取消。
+
+限速 429 现在带 `Retry-After`，前端据此决定等还是直接降级。前端侧：`X-EWG-Upstream` 会进错误文案；
+失败原文显示在面板「本次查找未完成：…（原文）」，并落到 `localStorage['travel-ai-chat-state-v2']`
+的 `pendingContext.lastFailure`。
+
 ## 布署
 
 ```bash

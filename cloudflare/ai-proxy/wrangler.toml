@@ -9,6 +9,13 @@ routes = [
   { pattern = "ai.114124.xyz", custom_domain = true },
 ]
 
+# Workers Logs 默认只活在实时 `wrangler tail` 里，手机端事后报障时早就没了。
+# 打开 observability 才会在 Dashboard → Workers → ewg-ai-proxy → Logs 留存，
+# 用来回答「刚刚那台手机是被 Origin 拒了、撞限速了，还是上游全挂」。
+[observability]
+enabled = true
+head_sampling_rate = 1.0
+
 # Workers 免费版即可运行；secrets 不进 wrangler.toml，用 `wrangler secret put` 设置：
 #   BIGMODEL_API_KEY / SILICONFLOW_API_KEY / OPENROUTER_API_KEY
 # workers_dev 默认开启，部署后地址形如 https://ewg-ai-proxy.<子域>.workers.dev

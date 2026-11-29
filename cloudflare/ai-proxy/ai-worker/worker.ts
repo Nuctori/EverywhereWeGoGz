@@ -94,19 +94,43 @@ function pickForwardFields(incoming: unknown): Record<string, unknown> {
   return forwarded;
 }
 
+// 请求级诊断事实：只记协议层信息（Origin、CF 分配的客户端 IP、UA 摘要），
+// 不记用户正文，也不记任何 Key。
+function requestFacts(request: Request) {
+  return {
+    origin: request.headers.get('Origin') || '',
+    ip: request.headers.get('CF-Connecting-IP') || 'unknown',
+    ua: (request.headers.get('User-Agent') || '').slice(0, 80),
+  };
+}
+
+// 早退分支日志（2026-11-29）：此前只有上游尝试会打 ai_upstream，Origin 拒绝 /
+// 每 IP 限速 / 坏 body 这些"请求根本没进上游"的分支一行都不打——而这恰好是
+// 手机端最常见的失败面（CGNAT 共享出口撞限速、从非白名单入口打开）。
+// 没有这条日志，实时日志里只看得到"上游都没被调用过"，无从判断是谁拒的。
+function logReject(event: string, request: Request, extra: Record<string, unknown> = {}) {
+  console.info('ai_reject', { event, ...requestFacts(request), ...extra });
+}
+
 export default {
   async fetch(request: Request, env: Record<string, string>): Promise<Response> {
+    const requestStartedAt = Date.now();
     const origin = request.headers.get('Origin') || '';
     const cors = corsHeaders(origin);
 
     if (request.method === 'OPTIONS') {
-      if (!ALLOWED_ORIGINS.has(origin)) return new Response(null, { status: 403 });
+      if (!ALLOWED_ORIGINS.has(origin)) {
+        logReject('origin_blocked', request, { method: 'OPTIONS' });
+        return new Response(null, { status: 403 });
+      }
       return new Response(null, { status: 204, headers: cors });
     }
     if (request.method !== 'POST') {
+      logReject('method_blocked', request, { method: request.method });
       return new Response('method not allowed', { status: 405, headers: cors });
     }
     if (!ALLOWED_ORIGINS.has(origin)) {
+      logReject('origin_blocked', request, { method: 'POST' });
       return new Response(JSON.stringify({ error: { message: 'origin not allowed' } }), {
         status: 403,
         headers: { ...cors, 'Content-Type': 'application/json' },
@@ -120,9 +144,16 @@ export default {
     const recentHits = (rateBuckets.get(ipKey) || []).filter((ts) => ts > windowStart);
     if (recentHits.length >= RATE_LIMIT_PER_MINUTE) {
       rateBuckets.set(ipKey, recentHits);
+      // Retry-After 给出真实恢复时间：此前 429 没有这个头，客户端只能固定等 4s
+      // 再打一次，把同一个 IP 的限速窗口越打越满（手机走 CGNAT 共享出口时最明显）。
+      const retryAfterSec = Math.max(1, Math.ceil(((recentHits[0] ?? now) + 60_000 - now) / 1000));
+      logReject('rate_limited', request, { hits: recentHits.length, limit: RATE_LIMIT_PER_MINUTE, retryAfterSec });
       return new Response(
         JSON.stringify({ error: { message: 'rate limited, slow down', code: '429' } }),
-        { status: 429, headers: { ...cors, 'Content-Type': 'application/json' } },
+        {
+          status: 429,
+          headers: { ...cors, 'Content-Type': 'application/json', 'Retry-After': String(retryAfterSec) },
+        },
       );
     }
     recentHits.push(now);
@@ -137,6 +168,7 @@ export default {
     try {
       incomingBody = await request.json();
     } catch {
+      logReject('bad_body', request);
       return new Response(JSON.stringify({ error: { message: 'invalid json body' } }), {
         status: 400,
         headers: { ...cors, 'Content-Type': 'application/json' },
@@ -276,6 +308,10 @@ export default {
           // An older in-flight success may not erase a newer cooldown.
           if (prior?.probing && prior.until <= started && upstreamHealth.get(id) === prior) upstreamHealth.delete(id);
           if (pool?.probing && pool.until <= started && upstreamHealth.get('kilo:gateway') === pool) upstreamHealth.delete('kilo:gateway');
+          console.info('ai_result', {
+            ...requestFacts(request), status: result.status, upstream: item.label, mode,
+            elapsedMs: Date.now() - requestStartedAt,
+          });
           return new Response(body, { status: result.status, headers: {
             ...cors, 'Content-Type': type, 'X-EWG-Upstream': item.label,
           } });
@@ -324,9 +360,25 @@ export default {
       failures.push(`${item.label}: ${status}`);
     }
 
-    if (request.signal.aborted) return new Response(null, { status: 499, headers: cors });
-    if (!attempted && Number.isFinite(retryIn)) return Response.json({ error: { message: 'All available AI upstreams are cooling down' } }, {
-      status: 503, headers: { ...cors, 'Retry-After': String(Math.max(1, Math.ceil(retryIn / 1000))) },
+    if (request.signal.aborted) {
+      console.info('ai_result', { ...requestFacts(request), status: 499, mode, elapsedMs: Date.now() - requestStartedAt });
+      return new Response(null, { status: 499, headers: cors });
+    }
+    if (!attempted && Number.isFinite(retryIn)) {
+      const retryAfterSec = Math.max(1, Math.ceil(retryIn / 1000));
+      console.info('ai_result', {
+        ...requestFacts(request), status: 503, mode, retryAfterSec,
+        elapsedMs: Date.now() - requestStartedAt,
+      });
+      return Response.json({ error: { message: 'All available AI upstreams are cooling down' } }, {
+        status: 503, headers: { ...cors, 'Retry-After': String(retryAfterSec) },
+      });
+    }
+    // 502 的失败摘要以前只塞进响应体，手机上只能看到一句泛化文案；
+    // 落到 ai_result 里才能回答"这台手机这次是哪个上游、什么状态码挂的"。
+    console.info('ai_result', {
+      ...requestFacts(request), status: 502, mode, failures,
+      elapsedMs: Date.now() - requestStartedAt,
     });
     return Response.json({ error: { message: `all upstreams failed: ${failures.join(' | ') || 'no upstream configured'}` } }, { status: 502, headers: cors });
   },

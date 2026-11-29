@@ -68,6 +68,11 @@ const AI_DEFAULT_PROVIDER_TIMEOUT_MS = 45000;
 // 60s/45s 档都会把正常响应掐死在半路。超时语义从"整请求一刀切"换成
 // "chunk 间空闲超时"——只要流还活着就不掐，首包/响应头仍走整段上限兜底。
 const AI_THINKING_PROVIDER_TIMEOUT_MS = 180000;
+// 自建代理（Cloudflare Worker）的上游链预算是 25s：它必然在这个时间内要么给出
+// 首块正文，要么给出 502 摘要。超过 40s 连响应头都没回来，说明这条链路已经不在
+// 往回送字节了（手机切基站、锁屏冻结、弱网半连接最常见），不该让用户干等到
+// provider 的 180s 整段预算——面板会一直转圈，看起来就是"AI 挂了"。
+const AI_PROXY_RESPONSE_HEADER_TIMEOUT_MS = 40_000;
 const AI_STREAM_IDLE_TIMEOUT_MS = 60000;
 // 思维链 chunk 很密，按时间窗聚合后再 emitProgress，避免 React 高频重渲。
 const AI_STREAM_PROGRESS_EMIT_INTERVAL_MS = 600;
@@ -78,6 +83,15 @@ const AI_PROVIDER_RETRY_DELAY_MS = 450;
 // 上游打满），450ms 快重试大概率原地复现；给一次 4s 级退避，等限频窗口滑动
 // /过载缓解后再试。其余错误（网络瞬断等）保持快重试。
 const AI_PROVIDER_RATE_RETRY_DELAY_MS = 4000;
+// 429 的 Retry-After 是网关给出的真实恢复时间。等得起就按它等；等不起（超过这个
+// 上限）就不要在同一个 provider 上白烧一次请求——手机上表现为"点了没反应"，
+// 服务端表现为同一个 IP 的限速窗口越打越满。
+const AI_PROVIDER_RETRY_AFTER_MAX_MS = 8000;
+// 一次用户操作（分类头 + 主排序 + 理由补全）的总时长上限。不传它时
+// requestAiRecommendations 的 budgetMs 是 Infinity，手机在弱网/切后台时
+// fetch 可以一直挂着，面板就一直转圈：此前唯一兜底是 provider 自己的 180s。
+// 110s 覆盖实测的 4s 分类头 + 40-80s 流式正文 + 20s 理由补全。
+export const AI_RECOMMENDATION_TURN_BUDGET_MS = 110_000;
 // thinking 已全局关闭（见 isGlmPrimaryStreamProvider 注释），这两个常量只剩
 // 一个用途：正文（25 条 items 全文）吃满 max_tokens 触发 tokens_seen 时的
 // 升压重试预算（地板×2 封顶 32k）。
@@ -7871,28 +7885,53 @@ async function fetchWithTimeout(
 
 // Keep cancellation and the deadline alive until the consumer finishes reading
 // the body, not merely until fetch resolves with the response headers.
+// options.headerTimeoutMs 只管"响应头什么时候回来"：弱网/锁屏让 TCP 半开时
+// fetch 永远不 settle，整段 timeoutMs 可能是 180s，用户看到的就是无限转圈。
+// 响应头一到就撤表，正文（流式生成）仍按原来的整段/空闲预算走。
 async function consumeWithFetchTimeout<T>(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
   timeoutMs: number,
   consume: (response: Response) => Promise<T>,
+  options?: { headerTimeoutMs?: number; label?: string },
 ): Promise<T> {
   const controller = new AbortController();
   const upstreamSignal = init?.signal;
-  const abortFromUpstream = () => controller.abort(upstreamSignal?.reason);
+  let upstreamAborted = false;
+  const abortFromUpstream = () => {
+    upstreamAborted = true;
+    controller.abort(upstreamSignal?.reason);
+  };
   if (upstreamSignal?.aborted) {
     controller.abort(upstreamSignal.reason);
   } else {
     upstreamSignal?.addEventListener('abort', abortFromUpstream, { once: true });
   }
   const timeoutId = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  const headerTimeoutMs = options?.headerTimeoutMs ?? 0;
+  let headerTimedOut = false;
+  const headerTimerId = headerTimeoutMs > 0
+    ? globalThis.setTimeout(() => {
+      headerTimedOut = true;
+      controller.abort();
+    }, headerTimeoutMs)
+    : null;
   try {
     const response = await fetch(input, { ...init, signal: controller.signal });
+    if (headerTimerId) globalThis.clearTimeout(headerTimerId);
     const result = await consume(response);
     if (controller.signal.aborted) throw new DOMException('AI request aborted', 'AbortError');
     return result;
+  } catch (error) {
+    // 用户取消优先：不能把主动取消冒充成网关超时，否则面板文案和恢复路径都会跑偏。
+    if (headerTimedOut && !upstreamAborted && !upstreamSignal?.aborted) {
+      const label = options?.label ? ` [${options.label}]` : '';
+      throw new Error(`AI API header timeout${label} after ${headerTimeoutMs}ms`);
+    }
+    throw error;
   } finally {
     globalThis.clearTimeout(timeoutId);
+    if (headerTimerId) globalThis.clearTimeout(headerTimerId);
     upstreamSignal?.removeEventListener('abort', abortFromUpstream);
   }
 }
@@ -7911,6 +7950,8 @@ export const __aiRecommendationTestHooks = {
   buildRouteAtlas,
   buildTourPrimitive,
   callAiApi,
+  consumeWithFetchTimeout,
+  getProviderHeaderTimeoutMs,
   describeAiItemsShapeIssue,
   salvageAiItemsFromResponse,
   extractCompletedStreamItems,
@@ -8730,6 +8771,19 @@ function mergeAbortSignals(
   return controller.signal;
 }
 
+// 自建代理端点（Worker 反代）：前端唯一的默认入口，也是唯一一条自己有
+// 上游预算（25s）的链路。判定只锚定端点，不按模型名（AGENTS.md）。
+function isSelfHostedAiProxy(config: AiProviderConfig) {
+  return config.baseUrl.toLowerCase().includes('ai.114124.xyz');
+}
+
+// 首包头超时只给自建代理挂：provider 预算本来就更短时无需再加一道。
+function getProviderHeaderTimeoutMs(config: AiProviderConfig, overrideMs?: number) {
+  if (!isSelfHostedAiProxy(config)) return undefined;
+  if (getProviderTimeoutMs(config, overrideMs) <= AI_PROXY_RESPONSE_HEADER_TIMEOUT_MS) return undefined;
+  return AI_PROXY_RESPONSE_HEADER_TIMEOUT_MS;
+}
+
 function getProviderTimeoutMs(config: AiProviderConfig, overrideMs?: number) {
   if (overrideMs && overrideMs > 0) return overrideMs;
   const providerKey = `${config.baseUrl} ${config.model}`.toLowerCase();
@@ -8805,7 +8859,7 @@ function isGlmPrimaryStreamProvider(config: AiProviderConfig) {
   return (
     providerKey.includes('api.z.ai') ||
     providerKey.includes('open.bigmodel.cn') ||
-    providerKey.includes('ai.114124.xyz')
+    isSelfHostedAiProxy(config)
   );
 }
 
@@ -8846,6 +8900,18 @@ function buildAiRequestBody(
   }
 
   return JSON.stringify(body);
+}
+
+// Retry-After 两种写法都要认：秒数（"60"）和 HTTP 日期。
+// 解析不出来就返回 null，调用方退回原来的固定 4s 退避，不拿坏值去算等待。
+function parseRetryAfterMs(value: string | null): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  const at = Date.parse(trimmed);
+  if (!Number.isFinite(at)) return null;
+  return Math.max(0, at - Date.now());
 }
 
 function normalizeAiProviderError(error: unknown, config: AiProviderConfig) {
@@ -8904,11 +8970,15 @@ async function callSingleAiProvider(params: {
   let tokenEscalations = 0;
   // 命中 429/5xx 时记录状态码：决定重试前用快退避还是限频级退避。
   let lastRateLimitedStatus = 0;
+  // 429 带回的 Retry-After：优先按网关给的时间等，等不到就别重试同一家。
+  let lastRetryAfterMs: number | null = null;
 
   // 总尝试次数 = 首发 + 两次升压：升压重试是"同参必败"的唯一出路，必须给够。
   const maxAttempts = 3;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     let shouldRetry = attempt < maxAttempts - 1;
+    // 每次尝试都要拿自己的 Retry-After：上一轮的等待窗口不能泄漏到这一轮。
+    lastRetryAfterMs = null;
     try {
       // 用户取消后不再重试/升压：那只会把已放弃的请求再发一遍。
       if (params.signal?.aborted) throw new DOMException('AI request cancelled', 'AbortError');
@@ -8933,6 +9003,9 @@ async function callSingleAiProvider(params: {
             // 又白白把一次点击拖长 8 秒——实测复测时三连 502 就是这样把
             // 一个 344 token 的小请求拖到 27s 的。5xx 走短退避尽快重试。
             lastRateLimitedStatus = shouldRetry && response.status === 429 ? response.status : 0;
+            lastRetryAfterMs = shouldRetry && response.status === 429
+              ? parseRetryAfterMs(response.headers.get('Retry-After'))
+              : null;
             if (errorBody) {
               try {
                 const parsed = JSON.parse(errorBody) as {
@@ -8949,10 +9022,14 @@ async function callSingleAiProvider(params: {
                 providerMessage = errorBody.slice(0, 180) || providerMessage;
               }
             }
+            // 网关/代理的回执带 X-EWG-Upstream 时一并写进错误原文：手机端面板
+            // 只显示这一句（截 240 字），没有它就看不出是哪个上游挂的。
+            const upstreamLabel = response.headers.get('X-EWG-Upstream') || '';
+            const upstreamSuffix = upstreamLabel ? ` (upstream: ${upstreamLabel})` : '';
             throw new Error(
               providerMessage
-                ? `AI API failed [${config.model}]: ${response.status} ${providerMessage}`
-                : `AI API failed [${config.model}]: ${response.status}`,
+                ? `AI API failed [${config.model}]: ${response.status} ${providerMessage}${upstreamSuffix}`
+                : `AI API failed [${config.model}]: ${response.status}${upstreamSuffix}`,
             );
           }
 
@@ -8976,6 +9053,10 @@ async function callSingleAiProvider(params: {
             throw new Error(getAiProviderParseErrorLabel(config, 'quality_check_failed', qualityIssue));
           }
           return { parsed, reasoningText, usage, model: config.model };
+        },
+        {
+          headerTimeoutMs: getProviderHeaderTimeoutMs(config, params.timeoutMs),
+          label: config.model,
         },
       );
     } catch (error) {
@@ -9005,11 +9086,19 @@ async function callSingleAiProvider(params: {
       if (/\]: 5\d\d\b/.test(providerLastError.message)) {
         shouldRetry = attempt === 0;
       }
+      // 网关给的等待窗口超过耐心上限：等到了也早该换线路了，重试只会把同一个
+      // IP 的限速桶再打一次（手机 CGNAT 共享出口时越打越满）。
+      if (shouldRetry && lastRetryAfterMs !== null && lastRetryAfterMs > AI_PROVIDER_RETRY_AFTER_MAX_MS) {
+        shouldRetry = false;
+      }
       if (shouldRetry && attempt < maxAttempts - 1) {
-        const retryDelay = lastRateLimitedStatus
-          ? AI_PROVIDER_RATE_RETRY_DELAY_MS
-          : AI_PROVIDER_RETRY_DELAY_MS;
+        const retryDelay = lastRetryAfterMs !== null
+          ? Math.max(AI_PROVIDER_RETRY_DELAY_MS, Math.min(lastRetryAfterMs, AI_PROVIDER_RETRY_AFTER_MAX_MS))
+          : lastRateLimitedStatus
+            ? AI_PROVIDER_RATE_RETRY_DELAY_MS
+            : AI_PROVIDER_RETRY_DELAY_MS;
         lastRateLimitedStatus = 0;
+        lastRetryAfterMs = null;
         await new Promise((resolve) => setTimeout(resolve, retryDelay));
       } else {
         break;
@@ -9449,7 +9538,11 @@ export async function requestAiRecommendations(request: AiRecommendationRequest)
       candidateTours: request.candidateTours,
       userText,
       ...(request.signal ? { signal: request.signal } : {}),
-      ...(Number.isFinite(request.timeoutMs) && request.timeoutMs ? { timeoutMs: request.timeoutMs } : {}),
+      // 本轮总预算（110s）是给「分类头 + 排序 + 补理由」整轮的；恢复路径只补理由，
+      // 不能把整轮预算当成一次补写的上限（那会让手机在恢复后白等一分多钟）。
+      ...(Number.isFinite(request.timeoutMs) && request.timeoutMs
+        ? { timeoutMs: Math.min(request.timeoutMs, AI_REASON_UPGRADE_TIMEOUT_MS) }
+        : {}),
     });
   }
   if (request.signal?.aborted) throw new DOMException('AI request cancelled', 'AbortError');
