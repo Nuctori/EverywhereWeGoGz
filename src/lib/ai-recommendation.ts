@@ -5694,6 +5694,17 @@ export function clearAiProviderConfig() {
   window.localStorage.removeItem(AI_CONFIG_STORAGE_KEY);
 }
 
+// 浏览器直连兜底：Worker 那条链全挂时，用用户自己的出口 IP 再试这三条。
+// 2026-11-29 实测：三家都回 Access-Control-Allow-Origin: *；ovh 与 aihorde
+// 收到任何 Authorization 头会 403/401，所以 apiKey 留空（详见 getProviderRequestHeaders）。
+// 顺序 = 质量/速度：OVH Qwen3.8-27B（2 RPM/IP，摊到每台设备反而正好）→
+// LLM7 gpt-oss:20b（3s 级）→ AiHorde（要排队，放最后）。
+const BROWSER_DIRECT_FALLBACKS: AiProviderConfig[] = [
+  { baseUrl: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1', model: 'Qwen3.8-27B', apiKey: '' },
+  { baseUrl: 'https://api.llm7.io/v1', model: 'gpt-oss:20b', apiKey: '' },
+  { baseUrl: 'https://oai.aihorde.net/v1', model: 'Qwen/Qwen3.8-Flash-Next', apiKey: '' },
+];
+
 function getResolvedAiConfigs(override?: Partial<AiProviderConfig>): AiProviderConfig[] {
   const stored = readStoredAiConfig();
   const primaryConfig = buildAiProviderConfig({
@@ -5737,8 +5748,16 @@ function getResolvedAiConfigs(override?: Partial<AiProviderConfig>): AiProviderC
     model: readRuntimeEnv('VITE_AI_DEFAULT_MODEL'),
   });
   const pooledConfigs = defaultConfig ? [...configs, defaultConfig] : configs;
-  return pooledConfigs.filter((config, index) =>
-    pooledConfigs.findIndex((candidate) => sameAiProviderConfig(candidate, config)) === index,
+  // 手机直连兜底（2026-11-29）：Cloudflare Worker 走共享出口 IP，免费档被打满时
+  // 整条链会一起 429。这三家实测回 Access-Control-Allow-Origin: *，浏览器可以按
+  // 用户自己的出口 IP 直接调；bigmodel/kilo 不给跨域，GLM 这条主力线走不了。
+  // 只在内置代理做主路径时追加，用户自己配的供应商不掺沙。
+  const directFallbacks = pooledConfigs[0] && isSelfHostedAiProxy(pooledConfigs[0])
+    ? BROWSER_DIRECT_FALLBACKS.map((fallback) => ({ ...fallback }))
+    : [];
+  const withDirectFallbacks = [...pooledConfigs, ...directFallbacks];
+  return withDirectFallbacks.filter((config, index) =>
+    withDirectFallbacks.findIndex((candidate) => sameAiProviderConfig(candidate, config)) === index,
   );
 }
 
@@ -7952,6 +7971,8 @@ export const __aiRecommendationTestHooks = {
   callAiApi,
   consumeWithFetchTimeout,
   getProviderHeaderTimeoutMs,
+  getProviderRequestHeaders,
+  getResolvedAiConfigs,
   describeAiItemsShapeIssue,
   salvageAiItemsFromResponse,
   extractCompletedStreamItems,
@@ -8816,10 +8837,11 @@ function getProviderRequestHeaders(config: AiProviderConfig): Record<string, str
   // header 构造是 latin1 的最后一道关口：无论配置从哪个路径装配（面板输入、
   // localStorage、env），这里都必须保证值可安全进 fetch，否则浏览器在发出前
   // 直接抛 non ISO-8859-1，整轮 AI 未发先死。
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${sanitizeAiConfigText(config.apiKey)}`,
-  };
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  // 无 key 的公开线路（浏览器直连兜底）不能带 Authorization：ovh 回 403、
+  // aihorde 回 401，都是实测出来的坑。
+  const apiKey = sanitizeAiConfigText(config.apiKey);
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   if (`${config.baseUrl} ${config.model}`.toLowerCase().includes('openrouter')) {
     headers['HTTP-Referer'] = 'https://nuctori.github.io/EverywhereWeGoGz/';
     headers['X-OpenRouter-Title'] = 'EverywhereWeGoGz';

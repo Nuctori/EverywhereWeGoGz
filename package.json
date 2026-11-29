@@ -79,6 +79,7 @@
     "test:local-ai-proxy": "node --no-warnings scripts/test_local_ai_proxy.mjs",
     "proxy:local": "node cloudflare/ai-proxy/local-proxy/server.mjs",
     "test:ai-hang-guard": "node --no-warnings --experimental-strip-types --loader ./scripts/ts-alias-loader.mjs scripts/test_ai_hang_guard.mjs",
+    "test:ai-browser-direct": "node --no-warnings --experimental-strip-types --loader ./scripts/ts-alias-loader.mjs scripts/test_ai_browser_direct_fallback.mjs",
     "test:search-modes-ui": "node scripts/test_search_modes_ui.mjs",
     "test:ui-refresh": "node scripts/test_ui_refresh.mjs",
     "audit:availability": "python scripts/validate_tour_availability.py",

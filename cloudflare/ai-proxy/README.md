@@ -108,6 +108,18 @@ npx wrangler secret put LOCAL_PROXY_TOKEN  # 与第 1 步同一个随机串
 > 只有**IP 级**限流才靠本地出口解决。`ai_upstream` 日志里的 `upstreamError` 会带上游错误码，
 > 先看它再决定值不值得把这条链路常开。
 
+## 浏览器直连兜底（前端内置）
+
+Worker 那条链全挂时，前端会按**用户自己的出口 IP**再试三条公开线路：OVHcloud
+`Qwen3.8-27B` → LLM7 `gpt-oss:20b` → AiHorde `Qwen/Qwen3.8-Flash-Next`。原因是
+Cloudflare 走共享出口，免费档按 IP 打满时整条链一起 429，而每台手机各有自己的出口。
+
+2026-11-29 实测：这三家都回 `Access-Control-Allow-Origin: *`，浏览器可以直接调；
+bigmodel（GLM）与 kilo 不给跨域，所以主力线走不了这条路。OVH 与 AiHorde 收到任何
+`Authorization` 头会 403/401，所以直连配置的 `apiKey` 必须为空
+（见 `getProviderRequestHeaders`）。只在主路径是 `ai.114124.xyz` 时追加，用户自己配的
+供应商不会被掺入；代价是用户需求原文会发给这三家匿名线路。
+
 ## 布署
 
 ```bash
