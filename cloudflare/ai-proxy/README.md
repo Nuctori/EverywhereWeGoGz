@@ -99,8 +99,9 @@ npx wrangler secret put LOCAL_PROXY_URL    # https://home.114124.xyz/v1/chat/com
 npx wrangler secret put LOCAL_PROXY_TOKEN  # 与第 1 步同一个随机串
 ```
 
-顺序上它排在公网免费线之后、AiHorde 之前；没配 `LOCAL_PROXY_URL` 时这条线路不存在，
-不影响原有链路。本地代理同样只认 `Authorization: Bearer $LOCAL_PROXY_TOKEN`，
+顺序上它默认排在公网免费线之后、AiHorde 之前；`LOCAL_PROXY_FIRST=1` 时改排到最前面
+（认定 429 是出口 IP 问题、要求先走家庭 IP 时用这个）。没配 `LOCAL_PROXY_URL` 时这条线路
+不存在，不影响原有链路。本地代理同样只认 `Authorization: Bearer $LOCAL_PROXY_TOKEN`，
 没有令牌一律 401（隧道是公网地址）。流式响应透传，不做整包缓冲。
 
 > 前提判断：如果 429 是**账户级**（GLM 的 1305 并发/额度、1113 欠费），换出口 IP 也不会好；
@@ -118,7 +119,7 @@ npx wrangler secret put OPENROUTER_API_KEY_2  # OpenRouter 第二把 key（双�
 npx wrangler deploy --keep-vars --var ENABLE_KILO_FREE:1
 ```
 
-可选开关（同样走 `--var`）：`ENABLE_EXTRA_KEYLESS=1`、`ENABLE_OPENCODE_ZEN=1`；可选覆盖 `OVH_MODEL` / `LLM7_MODEL` / `LLM7_TOKEN` / `BLOCKRUN_MODEL` / `OPENCODE_ZEN_MODEL` / `OPENCODE_ZEN_KEY` / `OPENCODE_VERSION` / `OPENCODE_CLIENT` / `OPENCODE_PROJECT_ID` / `OPENROUTER_MODEL`。
+可选开关（同样走 `--var`）：`ENABLE_EXTRA_KEYLESS=1`、`ENABLE_OPENCODE_ZEN=1`、`ENABLE_ZAI=1`、`LOCAL_PROXY_FIRST=1`；可选覆盖 `BIGMODEL_MODEL` / `OVH_MODEL` / `LLM7_MODEL` / `LLM7_TOKEN` / `BLOCKRUN_MODEL` / `OPENCODE_ZEN_MODEL` / `OPENCODE_ZEN_KEY` / `OPENCODE_VERSION` / `OPENCODE_CLIENT` / `OPENCODE_PROJECT_ID` / `OPENROUTER_MODEL` / `ZAI_MODEL`。
 
 OpenRouter 线路的默认免费 id 为 `google/gemma-4-26b-a4b-it:free`。2026-11-21 原来的 `poolside/laguna-xs-2.1:free` 已从 OpenRouter 目录整体下架（`/api/v1/models` 里已无任何 poolside 条目），换 id 前保持 `:free` 后缀，否则该候选会被 `endsWith(':free')` 判断直接跳过。
 

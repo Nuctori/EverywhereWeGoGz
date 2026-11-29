@@ -203,7 +203,10 @@ export default {
         if (key) candidates.push({ label: configured > 1 ? `${label}#${index + 1}` : label, url, model, key, payload, timeout: 8000 });
       });
     };
-    addKeys('bigmodel', 'https://open.bigmodel.cn/api/paas/v4/chat/completions', 'GLM-4.7-Flash',
+    // 主线路模型可覆盖：免费档（GLM-4.7-Flash）被打满时，切成同账户的付费 id
+    // 即可绕开模型级过载，不用改代码。
+    const bigmodelModel = (env.BIGMODEL_MODEL || 'GLM-4.7-Flash').trim();
+    addKeys('bigmodel', 'https://open.bigmodel.cn/api/paas/v4/chat/completions', bigmodelModel,
       [env.BIGMODEL_API_KEY, env.BIGMODEL_API_KEY_2], forwarded);
     // 2026-11-29：bigmodel 免费档间歇 429 时，第二条同款 GLM 线路（z.ai 官方、
     // 独立额度）比掉到 kilo 免费小模型划算得多。默认关闭：出口可能被 WAF 拦成
@@ -256,17 +259,20 @@ export default {
     }
 
     const mode = forwarded.stream === true ? 'sse' : 'json';
-    // 本地兜底排在公网免费线之后、AiHorde 之前：它走家庭出口 IP、用同一批 key，
-    // 比排队等 Horde 更接近正式质量；没配 LOCAL_PROXY_URL 时这条线路不存在。
+    // 本地兜底：默认排在公网免费线之后、AiHorde 之前（它走家庭出口 IP、用同一批 key）；
+    // LOCAL_PROXY_FIRST=1 时改排到最前面——认定 429 是出口 IP 问题、要求先走家庭 IP 时用这个。
+    // 没配 LOCAL_PROXY_URL 时这条线路不存在。
     if (localProxyUrl && localProxyHosts) {
-      candidates.push({
+      const localCandidate = {
         label: 'local',
         url: localProxyUrl,
         model: 'local',
         key: env.LOCAL_PROXY_TOKEN?.trim() || undefined,
         payload: forwarded,
         timeout: 12_000,
-      });
+      };
+      if (env.LOCAL_PROXY_FIRST === '1') candidates.unshift(localCandidate);
+      else candidates.push(localCandidate);
     }
     const maxTokens = forwarded.max_tokens;
     if (env.ENABLE_POLLINATIONS_CLASSIC === '1' && mode === 'json' && typeof maxTokens === 'number' && maxTokens > 0 && maxTokens <= 768) {
