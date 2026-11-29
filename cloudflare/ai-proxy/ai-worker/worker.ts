@@ -17,6 +17,9 @@ const RATE_LIMIT_PER_MINUTE = 20;
 
 // Per-isolate metadata only: never share a request, response, or credential.
 const DEFAULT_COOLDOWN_MS = 30_000;
+// 401/402/403 是凭证失效或余额耗尽，不会自己好：30 秒冷却只会让每一轮请求
+// 都白撞一趟（现场：siliconflow 402、openrouter#2 401），按 30 分钟摘掉。
+const CREDENTIAL_FAILURE_COOLDOWN_MS = 30 * 60_000;
 const HEADER_BUDGET_MS = 25_000;
 type Health = { until: number; probing: boolean };
 const upstreamHealth = new Map<string, Health>();
@@ -46,6 +49,10 @@ const UPSTREAM_HOSTS = new Set([
   'text.pollinations.ai', 'oai.aihorde.net',
   // 2026-11-21 实测可用的公开免费线路（默认关闭，见 README「新增免费线路」）。
   'opencode.ai', 'oai.endpoints.kepler.ai.cloud.ovh.net', 'api.llm7.io', 'blockrun.ai',
+  // 2026-11-29：z.ai 官方端点（同 GLM 家族、独立额度），受 ENABLE_ZAI 开关控制。
+  // 旧注释说 Workers 出口曾被 WAF 拦成 405 HTML；现在只作 bigmodel 429 之后的
+  // 第二候选，被拦就按普通失败冷却自动摘除，不影响其它线路。
+  'api.z.ai',
 ]);
 // 2026-11-21 实测：dots / ernie 在 Kilo 网关已 404（旧 id 下架），下列两个仍 200。
 const KILO_FREE_MODELS = [
@@ -191,6 +198,19 @@ export default {
     };
     addKeys('bigmodel', 'https://open.bigmodel.cn/api/paas/v4/chat/completions', 'GLM-4.7-Flash',
       [env.BIGMODEL_API_KEY, env.BIGMODEL_API_KEY_2], forwarded);
+    // 2026-11-29：bigmodel 免费档间歇 429 时，第二条同款 GLM 线路（z.ai 官方、
+    // 独立额度）比掉到 kilo 免费小模型划算得多。默认关闭：出口可能被 WAF 拦成
+    // 405 HTML，被拦就靠冷却机制摘除；密钥只在开关打开时才参与候选装配。
+    if (env.ENABLE_ZAI === '1' && env.ZAI_API_KEY) {
+      candidates.push({
+        label: 'zai',
+        url: 'https://api.z.ai/api/paas/v4/chat/completions',
+        model: (env.ZAI_MODEL || 'GLM-4.7-Flash').trim(),
+        key: env.ZAI_API_KEY,
+        payload: forwarded,
+        timeout: 8000,
+      });
+    }
     if (env.ENABLE_KILO_FREE === '1') {
       for (const [label, model] of KILO_FREE_MODELS) {
         candidates.push({ label: `kilo:${label}`, url: 'https://ai-gateway.kilo.ai/api/v1/chat/completions', model, payload: kiloBody, timeout: 6000 });
@@ -341,6 +361,11 @@ export default {
         if (result.ok) status = 'invalid or empty response';
         // Request-specific errors do not indicate provider health.
         shouldCool = ![400, 413, 422].includes(result.status);
+        // 凭证型失败（key 失效 / 余额耗尽）不会自己好：按长冷却摘掉，
+        // 否则每轮请求都要白撞一趟。无 key 的匿名线路不受影响。
+        if (item.key && (result.status === 401 || result.status === 402 || result.status === 403)) {
+          cooldown = Math.max(cooldown, CREDENTIAL_FAILURE_COOLDOWN_MS);
+        }
       } catch {
         if (controller.signal.aborted) status = 'header timeout';
       } finally {

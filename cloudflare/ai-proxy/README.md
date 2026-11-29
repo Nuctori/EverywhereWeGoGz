@@ -63,6 +63,21 @@ npx wrangler tail ewg-ai-proxy --format pretty
 失败原文显示在面板「本次查找未完成：…（原文）」，并落到 `localStorage['travel-ai-chat-state-v2']`
 的 `pendingContext.lastFailure`。
 
+## 第二条 GLM 线路（z.ai，默认关闭）
+
+`ENABLE_ZAI=1` 且配置了 `ZAI_API_KEY` 时，候选链在 bigmodel 之后插入 `api.z.ai`
+官方端点（同一款 GLM-4.7-Flash、独立额度），用来接住 bigmodel 免费档的间歇 429。
+`ZAI_MODEL` 可覆盖模型 id。旧记录说 Workers 出口会被 WAF 拦成 405 HTML，所以默认关闭、
+只作第二候选：被拦就按普通失败冷却自动摘除，不影响其它线路。
+
+`ENABLE_ZAI` 未开启时 `ZAI_API_KEY` 不参与候选装配，密钥不会外发。
+
+## 凭证型失败的冷却
+
+401 / 402 / 403 是 key 失效或余额耗尽，不会自己好。带 key 的候选遇到这三种状态会冷却
+30 分钟（`CREDENTIAL_FAILURE_COOLDOWN_MS`），而不是默认 30 秒——否则每一轮请求都要白撞
+一趟（现场：SiliconFlow 402、OpenRouter#2 401）。匿名线路不受影响。
+
 ## 布署
 
 ```bash
