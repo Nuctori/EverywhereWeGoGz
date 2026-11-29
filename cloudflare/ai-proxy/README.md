@@ -78,6 +78,35 @@ npx wrangler tail ewg-ai-proxy --format pretty
 30 分钟（`CREDENTIAL_FAILURE_COOLDOWN_MS`），而不是默认 30 秒——否则每一轮请求都要白撞
 一趟（现场：SiliconFlow 402、OpenRouter#2 401）。匿名线路不受影响。
 
+## 本地兜底线路（可选）
+
+Cloudflare Workers 走共享出口 IP，免费档按出口 IP 限流，所以 bigmodel / z.ai /
+OpenRouter 免费档在 Worker 里常年 429。本地兜底把同一批 key 挪到**你家里的出口 IP**
+再试一轮：Worker 在这一条上转发请求，命中后以 `local:<line>` 标记。
+
+```bash
+# 1) 本机起服务（key 只在本机环境变量里，不进仓库）
+#    Windows PowerShell 里先设好 BIGMODEL_API_KEY / ZAI_API_KEY / SILICONFLOW_API_KEY / OPENROUTER_API_KEY
+$env:LOCAL_PROXY_TOKEN="<随机串>"; npm run proxy:local
+curl http://127.0.0.1:8787/health          # 看到候选列表就算起好了
+
+# 2) 开隧道（二选一）
+npx cloudflared tunnel --url http://localhost:8787     # 临时 URL，重启会变
+cloudflared tunnel route dns <tunnel> home.114124.xyz  # 固定子域，推荐
+
+# 3) 写进 Worker
+npx wrangler secret put LOCAL_PROXY_URL    # https://home.114124.xyz/v1/chat/completions
+npx wrangler secret put LOCAL_PROXY_TOKEN  # 与第 1 步同一个随机串
+```
+
+顺序上它排在公网免费线之后、AiHorde 之前；没配 `LOCAL_PROXY_URL` 时这条线路不存在，
+不影响原有链路。本地代理同样只认 `Authorization: Bearer $LOCAL_PROXY_TOKEN`，
+没有令牌一律 401（隧道是公网地址）。流式响应透传，不做整包缓冲。
+
+> 前提判断：如果 429 是**账户级**（GLM 的 1305 并发/额度、1113 欠费），换出口 IP 也不会好；
+> 只有**IP 级**限流才靠本地出口解决。`ai_upstream` 日志里的 `upstreamError` 会带上游错误码，
+> 先看它再决定值不值得把这条链路常开。
+
 ## 布署
 
 ```bash

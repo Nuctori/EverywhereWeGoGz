@@ -75,10 +75,10 @@ function opencodeClientHeaders(env: Record<string, string>, sessionID: string): 
 }
 
 
-function assertSafeUpstreamUrl(url: string): string {
+function assertSafeUpstreamUrl(url: string, extraHosts?: Set<string>): string {
   const parsed = new URL(url);
   if (parsed.protocol !== 'https:') throw new Error('upstream protocol blocked');
-  if (!UPSTREAM_HOSTS.has(parsed.hostname)) throw new Error('upstream host blocked');
+  if (!UPSTREAM_HOSTS.has(parsed.hostname) && !extraHosts?.has(parsed.hostname)) throw new Error('upstream host blocked');
   return url;
 }
 
@@ -124,6 +124,13 @@ export default {
     const requestStartedAt = Date.now();
     const origin = request.headers.get('Origin') || '';
     const cors = corsHeaders(origin);
+    // 本地兜底（可选）：家里那台机器的代理服务，独立出口 IP。地址由运维用
+    // LOCAL_PROXY_URL 配置，不是用户可控输入；配置坏了就当没配。
+    const localProxyUrl = (env.LOCAL_PROXY_URL || '').trim();
+    let localProxyHosts: Set<string> | undefined;
+    if (localProxyUrl) {
+      try { localProxyHosts = new Set([new URL(localProxyUrl).hostname]); } catch { localProxyHosts = undefined; }
+    }
 
     if (request.method === 'OPTIONS') {
       if (!ALLOWED_ORIGINS.has(origin)) {
@@ -249,6 +256,18 @@ export default {
     }
 
     const mode = forwarded.stream === true ? 'sse' : 'json';
+    // 本地兜底排在公网免费线之后、AiHorde 之前：它走家庭出口 IP、用同一批 key，
+    // 比排队等 Horde 更接近正式质量；没配 LOCAL_PROXY_URL 时这条线路不存在。
+    if (localProxyUrl && localProxyHosts) {
+      candidates.push({
+        label: 'local',
+        url: localProxyUrl,
+        model: 'local',
+        key: env.LOCAL_PROXY_TOKEN?.trim() || undefined,
+        payload: forwarded,
+        timeout: 12_000,
+      });
+    }
     const maxTokens = forwarded.max_tokens;
     if (env.ENABLE_POLLINATIONS_CLASSIC === '1' && mode === 'json' && typeof maxTokens === 'number' && maxTokens > 0 && maxTokens <= 768) {
       candidates.push({ label: 'pollinations', url: 'https://text.pollinations.ai/openai', model: 'openai', payload: kiloBody, timeout: 5000 });
@@ -293,6 +312,9 @@ export default {
       let shouldCool = true;
       let gatewayLimited = false;
       let accepted = false;
+      // 上游回执里的错误码：429/401/402 到底是"按 IP 限流""账户欠费"还是"key 失效"，
+      // 只有它分得清（GLM 1305 = 并发超限、1113 = 欠费）。不读正文就永远在猜。
+      let upstreamError = '';
       const signal = AbortSignal.any([request.signal, controller.signal]);
       try {
         const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(item.headers || {}) };
@@ -301,7 +323,7 @@ export default {
           headers['HTTP-Referer'] = 'https://nuctori.github.io/EverywhereWeGoGz/';
           headers['X-OpenRouter-Title'] = 'EverywhereWeGoGz';
         }
-        const send = () => fetch(assertSafeUpstreamUrl(item.url), {
+        const send = () => fetch(assertSafeUpstreamUrl(item.url, localProxyHosts), {
           method: 'POST', redirect: 'manual', headers,
           signal,
           body: JSON.stringify({ ...item.payload, model: item.model }),
@@ -357,6 +379,10 @@ export default {
             }
           } catch { /* Unknown 429 scope: cool only this model and mode. */ }
           finally { signal.removeEventListener('abort', cancel); cancel(); }
+        } else if (item.key && result.body && [401, 402, 403, 429].includes(result.status)) {
+          // 只读带 key 的上游错误正文：分清「按 IP 限流」「账户欠费」「key 失效」。
+          const detail = await readUpstreamError(result, signal);
+          upstreamError = [detail.code ? `code=${detail.code}` : '', (detail.message || '').slice(0, 120)].filter(Boolean).join(' ');
         } else if (!result.body?.locked) void result.body?.cancel().catch(() => {});
         if (result.ok) status = 'invalid or empty response';
         // Request-specific errors do not indicate provider health.
@@ -373,6 +399,7 @@ export default {
         if (prior) prior.probing = false;
         if (pool) pool.probing = false;
         console.info('ai_upstream', { upstream: item.label, mode, probe: Boolean(prior || pool), status, elapsedMs: Date.now() - started,
+          ...(upstreamError ? { upstreamError } : {}),
           event: request.signal.aborted ? 'cancelled' : accepted ? 'content_ok' : gatewayLimited ? 'gateway_rate_limited' : 'failed' });
         if (shouldCool && !request.signal.aborted) {
           const key = gatewayLimited ? 'kilo:gateway' : id;
