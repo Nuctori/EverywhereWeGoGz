@@ -18,6 +18,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 队列里可能排在别的写工作流后面（2026-11-30 排了 2h 后被顶掉）；
+          # github.sha 是 run 创建时的分支顶端，按它取代码会在推回时与已推进的
+          # main 在生成产物上 rebase 冲突。显式取当前分支顶端。
+          ref: ${{ github.ref_name }}
 
       - name: Setup Python
         uses: actions/setup-python@v5

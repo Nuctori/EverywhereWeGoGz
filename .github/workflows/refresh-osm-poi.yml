@@ -19,6 +19,11 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 与其它写数据的工作流串行，排队后按 run 创建时的 github.sha 取代码会
+          # 基于旧数据重建索引，推回时与已推进的 main 在生成产物上 rebase 冲突。
+          # 显式取当前分支顶端。
+          ref: ${{ github.ref_name }}
 
       - uses: actions/setup-python@v5
         with:

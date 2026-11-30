@@ -49,6 +49,7 @@
     "test:jrt365-hollow": "python scripts/test_jrt365_hollow.py",
     "audit:jrt365-health-workflow": "node scripts/test_check_jrt365_health_workflow.mjs",
     "audit:update-data-workflow": "node scripts/test_update_data_workflow.mjs",
+    "audit:data-writers-checkout": "node scripts/test_data_writers_checkout.mjs",
     "audit:push-generated-commit": "node scripts/test_push_generated_commit.mjs",
     "audit:merge-data-observability": "node scripts/test_merge_data_observability.mjs",
     "audit:structured-tour-fields": "python scripts/test_structured_tour_enrichment.py",

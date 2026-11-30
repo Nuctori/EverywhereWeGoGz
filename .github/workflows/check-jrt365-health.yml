@@ -36,6 +36,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 本工作流与其它写数据的工作流串行，可能排队很久才开跑（2026-11-30 等了
+          # 22 分钟）。事件里的 github.sha 是 run *创建* 时的分支顶端，checkout
+          # 默认按它取代码 —— 开工时 main 往往已被前一条写工作流推进，于是合并/
+          # 拆分基于旧数据重生成，push_generated_commit.sh rebase 到新 main 时在
+          # ~300 个 tours-page-*.json 上冲突并 exit 1。显式取当前分支顶端。
+          ref: ${{ github.ref_name }}
 
       - name: Setup Python
         uses: actions/setup-python@v5

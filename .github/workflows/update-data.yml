@@ -50,6 +50,7 @@ jobs:
       - name: Verify update workflow contract
         run: |
           npm run audit:update-data-workflow
+          npm run audit:data-writers-checkout
           npm run test:osm-poi-workflow
           python scripts/test_osm_poi_index.py
           python scripts/test_fix_label_only_geocode_mismatch.py
@@ -474,6 +475,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # upstream crawl 要跑数小时，本 job 开工时事件里的 github.sha（run 创建
+          # 时的分支顶端）早已过期：按它合并/拆分，push_generated_commit.sh rebase
+          # 到当前 main 时会在生成产物上冲突并 exit 1。显式取当前分支顶端。
+          ref: ${{ github.ref_name }}
 
       - name: Setup Python
         uses: actions/setup-python@v5
