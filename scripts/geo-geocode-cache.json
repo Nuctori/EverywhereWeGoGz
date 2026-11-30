@@ -6535,5 +6535,57 @@
     "address": {
       "formatted": "天露山旅游度假区, Y295, 庄谷坪, 田排, 里洞镇, 新兴县, 云浮市, 广东省, 中国"
     }
+  },
+  "仙女山景区 四川 中国": {
+    "query": "仙女山景区 四川 中国",
+    "provider": "arcgis",
+    "latitude": 31.99092,
+    "longitude": 105.19647,
+    "displayName": "四川广元仙女山",
+    "level": "poi",
+    "locality": "",
+    "providerScore": 90.2,
+    "address": {
+      "formatted": "四川广元仙女山"
+    }
+  },
+  "芭提雅酒店": {
+    "query": "芭提雅酒店",
+    "provider": "arcgis",
+    "latitude": 22.2486,
+    "longitude": 114.165719,
+    "displayName": "芭提雅",
+    "level": "poi",
+    "locality": "",
+    "providerScore": 76.4,
+    "address": {
+      "formatted": "芭提雅"
+    }
+  },
+  "都江堰景区 四川 中国": {
+    "query": "都江堰景区 四川 中国",
+    "provider": "arcgis",
+    "latitude": 30.9965254,
+    "longitude": 103.6142723,
+    "displayName": "四川省成都市都江堰",
+    "level": "poi",
+    "locality": "",
+    "providerScore": 90.2,
+    "address": {
+      "formatted": "四川省成都市都江堰"
+    }
+  },
+  "峨眉山风景区 四川 中国": {
+    "query": "峨眉山风景区 四川 中国",
+    "provider": "arcgis",
+    "latitude": 29.53267,
+    "longitude": 103.38755,
+    "displayName": "四川乐山峨眉山",
+    "level": "poi",
+    "locality": "",
+    "providerScore": 87.12,
+    "address": {
+      "formatted": "四川乐山峨眉山"
+    }
   }
 }
