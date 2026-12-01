@@ -12,14 +12,20 @@ const date = '2026-12-01';
 const read = (root, path) => readFileSync(join(root, path), 'utf8');
 const fixture = '<html lang="zh-CN"><head><title>首页</title></head><body><div id="root"></div><script type="module" src="/existing.js"></script></body></html>';
 
-function build(t, tours, base = 'EverywhereWeGoGz') {
+function build(t, tours, base = 'EverywhereWeGoGz', { meta = { latestUpdatedAt: '2026-11-30T14:32:59' }, entries = {}, expectFailure = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ewg-seo-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'data'));
   writeFileSync(join(root, 'index.html'), fixture);
   writeFileSync(join(root, 'data/tours-list.json'), JSON.stringify(tours));
-  writeFileSync(join(root, 'data/tours-meta.json'), JSON.stringify({ latestUpdatedAt: '2026-11-30T14:32:59' }));
-  const run = spawnSync(process.execPath, ['scripts/generate_seo_pages.mjs', root, date], { env: { ...process.env, APP_BASE: base }, encoding: 'utf8' });
+  writeFileSync(join(root, 'data/tours-meta.json'), JSON.stringify(meta));
+  const cache = join(root, 'availability.json');
+  writeFileSync(cache, JSON.stringify({ entries }));
+  const run = spawnSync(process.execPath, ['scripts/generate_seo_pages.mjs', root, date, cache], { env: { ...process.env, APP_BASE: base }, encoding: 'utf8' });
+  if (expectFailure) {
+    assert.notEqual(run.status, 0);
+    return run.stderr;
+  }
   assert.equal(run.status, 0, run.stderr);
   return root;
 }
@@ -73,6 +79,27 @@ test('thin or misleading data does not enter sitemap or impersonate a quote or l
   assert.match(page, /a=1&amp;b=2/);
   assert.doesNotMatch(read(root, 'sitemap.xml'), /destinations\//);
   assert.doesNotMatch(read(root, 'index.html'), /destinations\/zhuhai\//);
+});
+
+test('explicit origins, conflicting geography, lodging-only offers and cached dead links are excluded', t => {
+  const originTour = { source: '来源', destination: '佛山', duration: 2, dataQuality: { fieldSources: { departureDates: 'source' } } };
+  const cases = [
+    { title: '【佛山始发】深圳、南沙2天' },
+    { title: '【深圳北站出发】佛山2天' },
+    { title: '魅力韶关2天', geo: { destination: { city: '韶关', province: '广东', level: 'city' } } },
+    { title: '广东佛山顺德罗浮宫索菲特酒店住宿套餐' },
+    { title: '佛山已下架跟团游' },
+    { title: '广州往返佛山体验1天', departureDate: '2026-12-23', dataQuality: { isDepartureDateReliable: false, fieldSources: { departureDates: 'source' } } },
+  ];
+  const entries = { 'https://example.com/4': { category: 'unavailable', checked_at: '2026-11-30T12:00:00Z' } };
+  const root = build(t, cases.map((x, i) => ({ ...originTour, ...x, id: `tour_${i}`, bookingUrl: `https://example.com/${i}` })), 'EverywhereWeGoGz', { entries });
+  const html = read(root, 'destinations/foshan/index.html');
+  assert.doesNotMatch(html, /佛山始发|深圳北站出发|魅力韶关|住宿套餐|已下架跟团游|2026-12-23/);
+  assert.match(html, /广州往返佛山体验/);
+});
+
+test('metadata of the wrong type fails closed with an actionable error', t => {
+  assert.match(build(t, [], 'EverywhereWeGoGz', { meta: { latestUpdatedAt: 123 }, expectFailure: true }), /Invalid tours-meta\.json: latestUpdatedAt/);
 });
 
 test('local root build uses root asset and app paths but publishes no alternate sitemap', t => {

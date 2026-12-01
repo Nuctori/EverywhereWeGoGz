@@ -29,7 +29,22 @@ const shanghaiToday = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/S
 const fromGuangzhou = /广州(?:市)?(?:出发|往返|始发)|(?:出发地|集合地)[：:\s]*广州/;
 const isGuangzhou = value => /^广州市?$/.test(trim(value));
 
-function selectTours(tours, city, today) {
+// A bounded source label such as 【佛山始发】 or ＜深圳北站出发＞
+// describes the origin, not the destination. Do not infer a city from prose.
+const originLabel = /(?:^|[【<＜（(])([\p{Script=Han}]{2,10})(?:始发|出发)(?=$|[】>＞）)\s：:])/gu;
+const lodgingOnly = /住宿套餐|仅住宿|仅含住宿|不含交通/;
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function isKnownUnavailable(entries, url, today) {
+  if (!Object.hasOwn(entries, url)) return false;
+  const result = entries[url];
+  const checked = Date.parse(result?.checked_at);
+  const dayStart = Date.parse(`${today}T00:00:00+08:00`);
+  return checked >= dayStart - 168 * 3600000 && checked < dayStart + 86400000 &&
+    ['unavailable', 'http_error'].includes(result?.category);
+}
+
+function selectTours(tours, city, today, availability) {
   const candidates = [];
   for (const tour of tours) {
     if (tour?.destination !== city.name || !trim(tour.id)) continue;
@@ -40,14 +55,16 @@ function selectTours(tours, city, today) {
     const source = plain(tour.source);
     const duration = tour.duration;
     if (!title || !source || !Number.isFinite(duration) || duration < 0.5 || duration > 3) continue;
+    if (lodgingOnly.test(title) || [...title.matchAll(originLabel)].some(([, place]) => !place.startsWith('广州'))) continue;
     if (trim(departure?.city) && !isGuangzhou(departure.city)) continue;
+    if (destination?.level === 'city' && trim(destination.city) && destination.city.replace(/市$/, '') !== city.name) continue;
     const quality = tour.dataQuality ?? tour.meta?.dataQuality ?? {};
     if (quality.syntheticFields?.length || quality.riskFlags?.length) continue;
     const fields = quality.fieldSources ?? {};
     const dates = [...new Set([tour.departureDate, ...(Array.isArray(tour.departureDates) ? tour.departureDates : [])].map(dateOnly).filter(Boolean))].sort();
     const upcoming = dates.filter(date => date >= today);
     if (dates.length && !upcoming.length) continue;
-    const listedDates = verified.has(fields.departureDates) ? upcoming.slice(0, 3) : [];
+    const listedDates = verified.has(fields.departureDates) && quality.isDepartureDateReliable !== false && quality.hasStructuredDepartureDates !== false ? upcoming.slice(0, 3) : [];
     const boarding = Array.isArray(tour.boarding?.points) ? tour.boarding.points : [];
     const guangzhou = isGuangzhou(departure?.city) || fromGuangzhou.test(title) || boarding.some(point => isGuangzhou(point?.city));
     let url;
@@ -55,6 +72,7 @@ function selectTours(tours, city, today) {
       url = new URL(resolveSourceDetailUrl(tour));
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) continue;
     } catch { continue; }
+    if (isKnownUnavailable(availability, trim(tour.bookingUrl), today) || isKnownUnavailable(availability, url.href, today)) continue;
     const points = boarding.flatMap(point => {
       const name = plain(point?.name);
       const time = trim(point?.time);
@@ -125,10 +143,17 @@ if (configuredBase && !/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(configuredBa
 const base = configuredBase ? `/${configuredBase}/` : '/';
 const list = JSON.parse(readFileSync(join(dist, 'data/tours-list.json'), 'utf8'));
 const meta = JSON.parse(readFileSync(join(dist, 'data/tours-meta.json'), 'utf8'));
+const availability = JSON.parse(readFileSync(process.argv[4] ?? new URL('../src/data/tour-availability-cache.json', import.meta.url), 'utf8'));
 if (!Array.isArray(list)) throw new Error('Expected tours-list.json array');
-const updated = dateOnly(trim(meta.latestUpdatedAt).slice(0, 10));
+if (!isObject(meta) || (meta.latestUpdatedAt != null && typeof meta.latestUpdatedAt !== 'string')) {
+  throw new Error('Invalid tours-meta.json: latestUpdatedAt must be a string or unknown');
+}
+const timestamp = trim(meta.latestUpdatedAt);
+const updated = dateOnly(timestamp.slice(0, 10));
+if (timestamp && !updated) throw new Error('Invalid tours-meta.json: latestUpdatedAt has no valid calendar date');
+if (!isObject(availability?.entries)) throw new Error('Expected availability cache entries map');
 const pages = cities.map(city => {
-  const tours = selectTours(list, city, today);
+  const tours = selectTours(list, city, today, availability.entries);
   return { ...city, tours, indexable: tours.length >= 3 && new Set(tours.map(tour => tour.source)).size >= 2 };
 });
 const indexed = pages.filter(page => page.indexable);
