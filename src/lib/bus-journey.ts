@@ -59,10 +59,15 @@ function* servicePairs(line: BusLine): Generator<readonly [number, number]> {
   }
 }
 
-export function planBusJourneys(lines: readonly BusLine[], origin: BusJourneyEndpoint, destination: BusJourneyEndpoint): BusJourney[] {
-  if (!isBusMapPoint(origin) || !isBusMapPoint(destination)) return [];
+// Approximate South China coverage envelope, not an administrative boundary or service guarantee.
+export function isNearbyBusDestination(point: BusGeoPoint) {
+  return point.lat >= 19 && point.lat <= 27 && point.lng >= 104.5 && point.lng <= 119.5;
+}
+
+export function planBusJourneys(lines: readonly BusLine[], origin: BusJourneyEndpoint, destination: BusJourneyEndpoint, options?: { nearbyFromCity: string }): BusJourney[] {
+  if (!isBusMapPoint(origin) || !isBusMapPoint(destination) || (options && !isNearbyBusDestination(destination))) return [];
   const fromLimit = origin.kind === 'city' ? MAX_CITY_METERS : MAX_LOCAL_METERS;
-  const toLimit = destination.kind === 'city' ? MAX_CITY_METERS : MAX_LOCAL_METERS;
+  const toLimit = !options && destination.kind === 'city' ? MAX_CITY_METERS : MAX_LOCAL_METERS;
   const results: BusJourney[] = [];
   const outbound: Candidate[] = [];
   const connections = new Map<string, Candidate[]>();
@@ -70,6 +75,7 @@ export function planBusJourneys(lines: readonly BusLine[], origin: BusJourneyEnd
   const keyAt = (lat: number, lng: number) => `${lat}:${lng}`;
   const directDistance = busDistanceMeters(origin, destination);
 
+  const accessScore = (a: number, b: number) => options ? b : a + b;
   for (const line of lines) {
     const points = line.stops.map((stop, index) => {
       const point = busStopWgs84(stop, line);
@@ -87,7 +93,8 @@ export function planBusJourneys(lines: readonly BusLine[], origin: BusJourneyEnd
       const start = points[i];
       const end = points[j];
       if (!start || !end || line.stops[i].role !== 'board' || line.stops[j].role !== 'alight') continue;
-      const canBoard = start.access <= fromLimit;
+      // A line's catalog origin can be stale or describe a different pickup variant.
+      const canBoard = start.access <= fromLimit && (!options || line.originCity === options.nearbyFromCity);
       const canAlight = end.access <= toLimit;
       if (!canBoard && !canAlight) continue;
       const leg = { line, board: start.stop, alight: end.stop };
@@ -95,7 +102,7 @@ export function planBusJourneys(lines: readonly BusLine[], origin: BusJourneyEnd
       if (length < 100) continue;
       if (canBoard) keepNonDominated(first, j, { leg, access: start.access, length, progress: start.progress });
       if (canAlight) keepNonDominated(second, i, { leg, access: end.access, length, progress: end.progress });
-      if (canBoard && canAlight && start.progress + end.progress > 0 && start.access + end.access < (direct ? direct.originMeters + direct.destinationMeters : Infinity)) {
+      if (canBoard && canAlight && start.progress + end.progress > 0 && accessScore(start.access, end.access) < (direct ? accessScore(direct.originMeters, direct.destinationMeters) : Infinity)) {
         direct = { id: JSON.stringify([line.id]), legs: [leg], originMeters: start.access, destinationMeters: end.access, transferMeters: 0 };
       }
     }
@@ -111,8 +118,10 @@ export function planBusJourneys(lines: readonly BusLine[], origin: BusJourneyEnd
   }
 
   const rank = (a: BusJourney, b: BusJourney) => (
-    // Nearest endpoints first, with a 100 m precision bucket for effectively tied access.
-    Math.round((a.originMeters + a.destinationMeters) / 100) - Math.round((b.originMeters + b.destinationMeters) / 100)
+    // Nearby mode prioritizes direct service, then exact remaining straight-line distance.
+    (options ? a.legs.length - b.legs.length || a.destinationMeters - b.destinationMeters : 0)
+    // General journey mode uses a 100 m precision bucket for effectively tied access.
+    || Math.round((a.originMeters + a.destinationMeters) / 100) - Math.round((b.originMeters + b.destinationMeters) / 100)
     || a.legs.length - b.legs.length
     || a.transferMeters - b.transferMeters
     || a.originMeters + a.destinationMeters - b.originMeters - b.destinationMeters

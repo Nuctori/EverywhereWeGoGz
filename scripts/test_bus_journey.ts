@@ -67,6 +67,24 @@ await test('an independently arranged transfer outranks a less close direct rout
   assert.ok(Math.abs(mixed.transferMeters - results[0].transferMeters) < 1);
 });
 
+await test('nearby mode respects the first boarding city and prioritizes direct routes by last mile', async () => {
+  const { planBusJourneys, isNearbyBusDestination } = await load(plannerUrl);
+  const outbound = { ...first, originCity: '广州市' };
+  const onward = { ...second, originCity: '中山市' };
+  const oneBus = { ...direct, originCity: '广州市' };
+  const wrongCity = { ...direct, id: 'wrong-city', originCity: '佛山市' };
+  const options = { nearbyFromCity: '广州市' };
+  const mislabelled = { ...oneBus, id: 'wrong-pickup', stops: [stop('异市上车站', 113.55, 'board'), direct.stops[1]] };
+  assert.deepEqual(planBusJourneys([mislabelled], {...from, kind: 'city'}, to, options), []);
+  const results = planBusJourneys([outbound, onward, oneBus, wrongCity], from, to, options);
+  assert.deepEqual(results.map((journey: {legs: {line: BusLine}[]}) => journey.legs.map(({line}) => line.id)), [['direct'], ['first', 'second']]);
+  assert.deepEqual(planBusJourneys([outbound, onward], from, {...to, lng:114.3}, options), []);
+  const farther = {...oneBus, id:'farther', stops:[first.stops[0], stop('远下车点', 113.92, 'alight')]};
+  assert.equal(planBusJourneys([farther, oneBus], from, to, options)[0].legs[0].line.id, 'direct');
+  assert.ok(isNearbyBusDestination({lat:21.5094051,lng:111.4606822}));
+  assert.equal(isNearbyBusDestination({lat:39.9,lng:116.4}), false);
+});
+
 await test('a nearer but ineligible boarding stop cannot hide a valid transfer', async () => {
   const { planBusJourneys } = await load(plannerUrl);
   const branch = line('branch', [stop('近站', 113, 'board'), stop('另一站', 113.19, 'board'), stop('换乘', 113.45, 'alight')]);

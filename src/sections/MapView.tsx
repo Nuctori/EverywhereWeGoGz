@@ -12,6 +12,7 @@ import { TourDetailModal } from './TourDetailModal';
 import { BusJourneyPanel } from './BusJourneyPanel';
 import { BusLineDetails } from './BusLineDetails';
 import { BusLineResults } from './BusLineResults';
+import { BusNearbyFallback, type BusNearbyPreview } from './BusNearbyFallback';
 import { busLineIdentity, formatBusFare } from '@/lib/bus-line-details';
 import { buildBusPlaces } from '@/lib/bus-journey-places';
 import type { BusJourney } from '@/lib/bus-journey';
@@ -284,7 +285,7 @@ function BusRoutePanel({
   routes,
   detailLines,
   prioritizeLines,
-  query, onQueryChange, stationMatches,
+  query, onQueryChange, stationMatches, nearbyFallback,
   originCities,
   selectedOrigins,
   destinationCities, selectedDestinations, onToggleDestination, onClearDestinations,
@@ -306,6 +307,7 @@ function BusRoutePanel({
   query: string;
   onQueryChange: (query: string) => void;
   stationMatches: BusStopSelection[];
+  nearbyFallback?: React.ReactNode;
   /** 全部可选出发地（城市名，已去重排序） */
   originCities: string[];
   /** 当前勾选的出发地；空集表示不筛选 */
@@ -495,6 +497,7 @@ function BusRoutePanel({
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
         {trimmedQuery ? (
           <div className="space-y-3">
+            {nearbyFallback}
             {stationMatches.length > 0 && (
               <section aria-label="滴滴站点目录" className="space-y-1.5">
                 <p className="px-1 text-[11px] text-stone-500">滴滴下车站目录 · {stationMatches.length} 个</p>
@@ -684,6 +687,12 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
         : line.segments.some(([from, to]) => line.stops[from]?.role === 'board'
           && line.stops[to]?.role === 'alight' && matchesBusArrival(busDestinationQuery, line.stops[to].name))))
   )), [busLineData, selectedOrigins, selectedDestinations, busDestinationQuery]);
+  const nearbyEnabled = busLayerEnabled && expanded && !journeyOpen && Boolean(busData && busLineData)
+    && !busLinesLoading && !placesLoading && Boolean(busDestinationQuery) && visibleBusLines.length === 0;
+  const nearbyKey = JSON.stringify([busDestinationText, selectedOrigins, selectedDestinations]);
+  const [nearbySelection, setNearbySelection] = useState<{ key: string; preview: BusNearbyPreview } | null>(null);
+  const nearbyPreview = nearbyEnabled && nearbySelection?.key === nearbyKey ? nearbySelection.preview : null;
+  const nearbyPlaces = useMemo(() => nearbyEnabled ? buildBusPlaces([], busData, places) : [], [nearbyEnabled, busData, places]);
   const filteredBusRoutes = useMemo(() => {
     if (!busData) return [];
     const names = new globalThis.Map(busData.origins.map(({ cityId, name }) => [cityId, name]));
@@ -715,6 +724,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     setSelectedBusLine(null);
     setSelectedBusRoute(null);
     setSelectedStop(null);
+    setNearbySelection(null);
   };
   const toggleDestination = (city: string) => {
     clearBusBrowseFocus();
@@ -1169,17 +1179,18 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !busLayerEnabled || !journeyPreview) return;
+    const preview = nearbyPreview?.journey ?? journeyPreview;
+    if (!map || !busLayerEnabled || (!preview && !nearbyPreview)) return;
     const provider = MAP_TILE_PROVIDERS[Math.min(providerIndex, MAP_TILE_PROVIDERS.length - 1)];
     const layer = L.layerGroup().addTo(map);
     const bounds = L.latLngBounds([]);
     let previousArrival: L.LatLngTuple | undefined;
-    journeyPreview.legs.forEach((leg, index) => {
+    preview?.legs.forEach((leg, index) => {
       const board = wgs84PointForProvider(leg.board, provider);
       const alight = wgs84PointForProvider(leg.alight, provider);
       const color = index === 0 ? '#0369a1' : '#6d28d9';
       bounds.extend(board).extend(alight);
-      if (previousArrival && journeyPreview.transferMeters > 1) {
+      if (previousArrival && preview.transferMeters > 1) {
         L.polyline([previousArrival, board], { className: 'bus-journey-connection', color: '#92400e', dashArray: '5 7', weight: 3 }).addTo(layer);
       }
       L.polyline([board, alight], { className: 'bus-journey-leg', color, weight: 5 }).addTo(layer);
@@ -1190,12 +1201,22 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       }
       previousArrival = alight;
     });
+    if (nearbyPreview) {
+      const destination = wgs84PointForProvider(nearbyPreview.destination, provider);
+      bounds.extend(destination);
+      if (previousArrival && (preview?.destinationMeters ?? 0) > 1) {
+        L.polyline([previousArrival, destination], { className: 'bus-journey-last-mile', color: '#c2410c', dashArray: '5 7', weight: 3 }).addTo(layer);
+      }
+      const tooltip = document.createElement('span');
+      tooltip.textContent = `目的地 · ${nearbyPreview.destination.name}`;
+      L.circleMarker(destination, { className: 'bus-nearby-destination', radius: 8, color: '#fff', weight: 2, fillColor: '#c2410c', fillOpacity: 1 }).bindTooltip(tooltip).addTo(layer);
+    }
     const frame = requestAnimationFrame(() => {
       map.invalidateSize();
       map.fitBounds(bounds, { paddingTopLeft: [32, 95], paddingBottomRight: [32, 24], maxZoom: 13, animate: false });
     });
     return () => { cancelAnimationFrame(frame); layer.remove(); };
-  }, [busLayerEnabled, expanded, journeyOpen, journeyPreview, providerIndex]);
+  }, [busLayerEnabled, expanded, journeyOpen, journeyPreview, nearbyPreview, providerIndex]);
 
   // The arrival catalog is not a timetable. Show its matching stops only when
   // no detailed route is available; do not infer missing bus lines.
@@ -1311,6 +1332,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       setSelectedBusRoute(null);
       setJourneyOpen(false);
       setJourneyPreview(null);
+      setNearbySelection(null);
     } else {
       setSelectedPlace(null);
       setClusterPlaces([]);
@@ -1358,6 +1380,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
         {busLayerEnabled && <button type="button" ref={journeyTrigger} aria-expanded={journeyOpen} onClick={() => {
           if (journeyOpen) { closeJourney(); return; }
           setSelectedPlace(null); setClusterPlaces([]); setSelectedBusRoute(null); setSelectedBusLine(null); setSelectedStop(null);
+          setNearbySelection(null);
           setJourneyOpen(true);
           if (!expanded) openExpandedMap();
         }} className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-sky-200 bg-white px-3 text-xs font-semibold text-sky-800 shadow-sm hover:bg-sky-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-600">
@@ -1488,6 +1511,13 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
           routes={filteredBusRoutes}
           detailLines={visibleBusLines}
           query={busDestinationText}
+          nearbyFallback={nearbyEnabled && busLineData ? (
+            <BusNearbyFallback key={nearbyKey} query={busDestinationText} places={nearbyPlaces} lines={busLineData.routes}
+              origins={selectedOrigins} incomplete={busLinesIncomplete}
+              onPreview={(preview) => setNearbySelection({ key: nearbyKey, preview })} />
+          ) : busDestinationQuery && !visibleBusLines.length && busLinesError ? (
+            <p className="text-xs text-stone-700">线路未加载，暂不能查附近车站。 <button type="button" className="text-sky-700 underline" onClick={retryBusLines}>重试</button></p>
+          ) : undefined}
           stationMatches={stationMatches}
           onQueryChange={(text) => { clearBusBrowseFocus(); setBusDestinationText(text); }}
           prioritizeLines={mapZoom >= 11}

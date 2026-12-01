@@ -54,6 +54,10 @@ try {
       const q = new URL(route.request().url()).searchParams.get('q');
       if (q === '服务失败示例') return route.fulfill({ status: 503 });
       if (q === '无法识别示例') return route.fulfill({ json: { features: [] } });
+      if (q === '虚拟海湾') return route.fulfill({ json: { features: [
+        { properties: { name: '虚拟海湾东门', city: '惠州市' }, geometry: { coordinates: [113.56, 23.13] } },
+        { properties: { name: '虚拟海湾西门', city: '惠州市' }, geometry: { coordinates: [113.55, 23.13] } },
+      ] } });
       assert.equal(q, '测试西侧街区');
       return route.fulfill({ json: { features: [{ properties: { name: q, type: 'district', city: '广州市' }, geometry: { coordinates: [113.25, 23.13] } }] } });
     });
@@ -142,6 +146,21 @@ try {
     await submit.click();
     await results.first().waitFor();
     assert.equal(requests, 3);
+    await panel.getByRole('button', { name: '返回巴士线路浏览' }).click();
+    const lookup = page.locator('aside input[type=search]');
+    await lookup.fill('虚拟海湾');
+    const nearby = page.getByRole('region', { name: '定位与附近巴士站' });
+    assert.equal(requests, 3);
+    await nearby.getByRole('button', { name: '定位目的地并查近站' }).click();
+    await nearby.getByRole('button', { name: /虚拟海湾东门/ }).click();
+    const nearest = nearby.locator('[data-bus-nearby-result]').first();
+    assert.match(await nearest.innerText(), /一趟巴士.*末段直线[\s\S]*广州市.*上车/);
+    await nearest.getByRole('button', { name: '在地图看线路与末段' }).click();
+    await page.locator('.bus-journey-last-mile').waitFor({ state: 'attached' });
+    assert.equal(await page.locator('.bus-journey-last-mile').getAttribute('stroke-dasharray'), '5 7');
+    await lookup.fill('');
+    await page.locator('.bus-journey-last-mile').waitFor({ state: 'detached' });
+    assert.equal(requests, 4);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.deepEqual(errors, []);
     await page.close();
