@@ -497,7 +497,8 @@ function BusRoutePanel({
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
         {trimmedQuery ? (
           <div className="space-y-3">
-            {nearbyFallback}
+            {/* Keep query-keyed fallback state separate from the sibling query-keyed line list. */}
+            {nearbyFallback && <div key="nearby-fallback-slot">{nearbyFallback}</div>}
             {stationMatches.length > 0 && (
               <section aria-label="滴滴站点目录" className="space-y-1.5">
                 <p className="px-1 text-[11px] text-stone-500">滴滴下车站目录 · {stationMatches.length} 个</p>

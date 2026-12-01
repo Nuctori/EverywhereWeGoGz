@@ -148,8 +148,11 @@ try {
     assert.equal(requests, 3);
     await panel.getByRole('button', { name: '返回巴士线路浏览' }).click();
     const lookup = page.locator('aside input[type=search]');
-    await lookup.fill('虚拟海湾');
     const nearby = page.getByRole('region', { name: '定位与附近巴士站' });
+    for (const query of ['虚拟', '虚拟海', '虚拟海湾', '', '虚拟海湾']) {
+      await lookup.fill(query);
+      assert.equal(await nearby.count(), query ? 1 : 0, `nearby card must not accumulate for ${JSON.stringify(query)}`);
+    }
     assert.equal(requests, 3);
     await nearby.getByRole('button', { name: '定位目的地并查近站' }).click();
     await nearby.getByRole('button', { name: /虚拟海湾东门/ }).click();
