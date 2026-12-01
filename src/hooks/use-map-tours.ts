@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getDataUrl } from '@/lib/utils';
+import { withRequestDeadline } from '@/lib/request-deadline';
 import { inflateTourSummaryFromMapCard } from '@/lib/tour-deeplink';
 import { geoPlacesSchema, tourMapCardsSchema } from '@/lib/runtime-schemas';
 import type { GeoAddress, GeoPlaceIndexEntry, TourSummary } from '@/types/tour';
@@ -109,9 +110,11 @@ export function useMapTours() {
     try {
       // The map only needs coordinates and tour ids to become interactive. Keep
       // this small request independent from the much larger tour summary index.
-      const placesResponse = await fetch(getDataUrl('geo-places.json'), { signal: controller.signal });
-      if (!placesResponse.ok) throw new Error(`Failed to load map places: ${placesResponse.status}`);
-      generatedPlaces = mapGeoPlaces(geoPlacesSchema.parse(await placesResponse.json()));
+      generatedPlaces = await withRequestDeadline(controller.signal, 12_000, async (signal) => {
+        const placesResponse = await fetch(getDataUrl('geo-places.json'), { signal });
+        if (!placesResponse.ok) throw new Error(`Failed to load map places: ${placesResponse.status}`);
+        return mapGeoPlaces(geoPlacesSchema.parse(await placesResponse.json()));
+      });
       generatedPlaces.forEach((place) => placeTourCountRef.current.set(place.placeId, place.tourCount));
       if (controller.signal.aborted) return;
       setState((current) => ({

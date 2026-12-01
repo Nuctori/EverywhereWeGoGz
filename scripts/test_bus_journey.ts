@@ -72,10 +72,17 @@ await test('place suggestions prefer exact match and never auto-accept an ambigu
   const duplicate = { ...a, id: 'nearby-different-stop', lng: 113.003 };
   assert.notEqual(describeBusChoice(a, [a, duplicate]), describeBusChoice(duplicate, [a, duplicate]));
   const noNetwork = () => { throw new Error('must not use geocoder for local candidates'); };
+  const nearbyConflict = { ...a, id: 'other-city', lng: 113.0013, context: '另一城市' };
+  assert.equal((await resolveBusPlace([a, nearbyConflict], a.name, new AbortController().signal, noNetwork)).type, 'choices');
   assert.deepEqual(findBusPlaces([b, a, c], '中心公园').slice(0, 2).map((p: { id: string }) => p.id).sort(), ['a', 'b']);
   assert.equal((await resolveBusPlace([a, b, c], '中 心 公 园', new AbortController().signal, noNetwork)).type, 'choices');
   assert.equal((await resolveBusPlace([a, b, c], '新区中心公园', new AbortController().signal, noNetwork)).place.id, 'b');
   assert.equal((await resolveBusPlace([a, c], '中心公园', new AbortController().signal, noNetwork)).place.id, 'a');
+  const rawPlaces = buildBusPlaces([], null, [
+    { name: '同名公园', city: '甲市', latitude: 23, longitude: 113, level: 'poi' },
+    { name: '同名公园', city: '乙市', latitude: 23, longitude: 113.001, level: 'poi' },
+  ]);
+  assert.equal((await resolveBusPlace(rawPlaces, '同名公园', new AbortController().signal, noNetwork)).type, 'choices');
   const catalog = buildBusPlaces([first], null, []);
   assert.ok(findBusPlaces(catalog, '中转下车').some((p: { name: string }) => p.name === '中转下车站'));
 });

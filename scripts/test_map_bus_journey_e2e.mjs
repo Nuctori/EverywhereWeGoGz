@@ -18,7 +18,10 @@ try {
   browser = await chromium.launch({ headless: true });
   for (const viewport of [{ width: 1360, height: 900 }, { width: 390, height: 720 }]) {
     const page = await browser.newPage({ viewport, serviceWorkers: 'block' });
-    await page.addInitScript(() => sessionStorage.setItem('ewg:user-city', '广州'));
+    await page.addInitScript(({ legacy }) => {
+      sessionStorage.setItem('ewg:user-city', '广州');
+      if (legacy) Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true });
+    }, { legacy: viewport.width < 640 });
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.stack || error.message));
     let releasePlaces;
@@ -29,8 +32,11 @@ try {
     });
     const linesLoaded = page.waitForResponse((response) => response.url().includes('/data/bus-lines.json'));
     let failExtra = true;
+    let releaseStalled;
+    const stalled = new Promise((resolve) => { releaseStalled = resolve; });
     await page.route(/\/data\/bus-lines(?:-[a-z]+)?\.json(?:\?|$)/, (route) => {
       if (route.request().url().includes('/bus-lines.json')) return route.fulfill({ json: data });
+      if (failExtra && viewport.width > 640) return stalled;
       if (failExtra) return route.fulfill({ status: 503 });
       const id = new URL(route.request().url()).pathname.split('/').at(-1);
       return route.fulfill({ json: { ...data, routes: [{ ...routes[0], id, name: id,
@@ -62,7 +68,8 @@ try {
     await panel.getByText('正在加载地点与线路…').waitFor({ timeout: 5000 });
     assert.equal(await submit.isDisabled(), true, 'do not disclose a query while the local catalog is still loading');
     releasePlaces();
-    await panel.getByText(/部分本地地点未加载/).waitFor({ timeout: 5000 });
+    await panel.getByText(/部分本地地点未加载/).waitFor({ timeout: 18000 });
+    releaseStalled();
     await origin.fill('测试西侧街区');
     await destination.fill('东侧客运站');
     await submit.click();

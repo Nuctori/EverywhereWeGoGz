@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getDataUrl } from '@/lib/utils';
+import { withRequestDeadline } from '@/lib/request-deadline';
 import { busRouteDataSchema } from '@/lib/runtime-schemas';
 import type { BusRouteData } from '@/types/bus';
 
@@ -37,9 +38,11 @@ export function useBusRoutes(enabled: boolean) {
     setState((current) => ({ ...current, loading: true, error: null }));
 
     try {
-      const response = await fetch(getDataUrl('bus-routes.json'), { signal: controller.signal });
-      if (!response.ok) throw new Error(`加载站点巴士数据失败（${response.status}）`);
-      const data = busRouteDataSchema.parse(await response.json()) as BusRouteData;
+      const data = await withRequestDeadline(controller.signal, 12_000, async (signal) => {
+        const response = await fetch(getDataUrl('bus-routes.json'), { signal });
+        if (!response.ok) throw new Error(`加载站点巴士数据失败（${response.status}）`);
+        return busRouteDataSchema.parse(await response.json()) as BusRouteData;
+      });
       if (controller.signal.aborted) return;
       dataRef.current = data;
       loadingRef.current = false;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getDataUrl } from '@/lib/utils';
+import { withRequestDeadline } from '@/lib/request-deadline';
 import { busLineDataSchema } from '@/lib/runtime-schemas';
 import type { BusLineData } from '@/types/bus';
 
@@ -39,54 +40,29 @@ export function useBusLines(enabled: boolean) {
     try {
       // 主源（乔巴士 + 滴滴）与附加源分开：单文件已 3.8MB，合并成一次 parse 会明显卡顿。
       // 车盈网、智惠大巴各自独立一份；附加源取不到就当没有，不能连带主源一起失败。
-      const [baseResponse, cxResponse, cywResponse, zhdResponse] = await Promise.all([
-        fetch(getDataUrl('bus-lines.json'), { signal: controller.signal }),
-        fetch(getDataUrl('bus-lines-cx.json'), { signal: controller.signal }).catch(() => null),
-        fetch(getDataUrl('bus-lines-cyw.json'), { signal: controller.signal }).catch(() => null),
-        fetch(getDataUrl('bus-lines-zhd.json'), { signal: controller.signal }).catch(() => null),
-      ]);
-      if (!baseResponse.ok) {
-        // 主源失败：先把已到手的附加源 body 释放掉，避免连接悬着
-        void cxResponse?.body?.cancel();
-        void cywResponse?.body?.cancel();
-        void zhdResponse?.body?.cancel();
-        throw new Error(`加载线路明细失败（${baseResponse.status}）`);
-      }
-      const base = busLineDataSchema.parse(await baseResponse.json()) as BusLineData;
-      if (controller.signal.aborted) {
-        void cxResponse?.body?.cancel();
-        void cywResponse?.body?.cancel();
-        void zhdResponse?.body?.cancel();
-        return;
-      }
-
-      let data = base;
-      let incomplete = false;
-      for (const response of [cxResponse, cywResponse, zhdResponse]) {
-        if (!response?.ok) {
-          incomplete = true;
-          void response?.body?.cancel();
-          continue;
+      async function readSource(file: string, signal: AbortSignal): Promise<BusLineData> {
+        const response = await fetch(getDataUrl(file), { signal });
+        if (!response.ok) {
+          void response.body?.cancel();
+          throw new Error(`加载线路明细失败（${response.status}）`);
         }
-        try {
-          const extra = busLineDataSchema.parse(await response.json()) as BusLineData;
-          data = {
-            ...data,
-            source: { providers: [...data.source.providers, ...extra.source.providers] },
-            routes: [...data.routes, ...extra.routes],
-          };
-        } catch (error) {
-          // 取消不是"源坏了"：原样退出，别把 abort 当成降级继续合并
-          if (controller.signal.aborted || (error as { name?: string } | null)?.name === 'AbortError') {
-            void response.body?.cancel();
-            loadingRef.current = false;
-            return;
-          }
-          // Keep the map usable, but tell the planner the local lookup is partial.
-          incomplete = true;
-          if (!response.bodyUsed) void response.body?.cancel();
-        }
+        return busLineDataSchema.parse(await response.json());
       }
+      // Read each body as it arrives. A stalled supplemental feed must not hold
+      // the already received primary body until the shared deadline aborts it.
+      const files = ['bus-lines.json', 'bus-lines-cx.json', 'bus-lines-cyw.json', 'bus-lines-zhd.json'];
+      const [primary, ...extras] = await withRequestDeadline(controller.signal, 12_000, (signal) =>
+        Promise.allSettled(files.map((file) => readSource(file, signal))),
+      );
+      if (controller.signal.aborted) return;
+      if (primary.status === 'rejected') throw primary.reason;
+      const available = [primary.value, ...extras.flatMap((entry) => entry.status === 'fulfilled' ? [entry.value] : [])];
+      const data = {
+        ...primary.value,
+        source: { providers: available.flatMap((entry) => entry.source.providers) },
+        routes: available.flatMap((entry) => entry.routes),
+      };
+      const incomplete = available.length !== 1 + extras.length;
       if (controller.signal.aborted) return;
       dataRef.current = data;
       loadingRef.current = false;

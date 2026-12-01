@@ -2,6 +2,7 @@ import type { BusLine, BusRouteData } from '@/types/bus';
 import { busDistanceMeters, busStopWgs84, type BusJourneyEndpoint } from './bus-journey';
 import { isBusMapPoint } from './bus-map-layer';
 import { gcj02ToWgs84 } from './map-tile-pool';
+import { withRequestDeadline } from './request-deadline';
 
 export type BusPlace = BusJourneyEndpoint & { id: string; context: string; kind: NonNullable<BusJourneyEndpoint['kind']>; external?: boolean };
 type CatalogPlace = { name: string; city?: string; province?: string; locality?: string; latitude: number; longitude: number; level?: string; confidence?: string };
@@ -20,7 +21,13 @@ export function buildBusPlaces(lines: readonly BusLine[], catalog: BusRouteData 
     if (!name.trim() || !isBusMapPoint({ lat, lng })) return;
     const key = JSON.stringify([kind, kind === 'city' ? cityKey(name) : normalize(name)]);
     const group = locations.get(key) ?? [];
-    if (group.some((p) => busDistanceMeters(p, { lat, lng }) <= (kind === 'city' ? 5_000 : 120))) return;
+    const contextParts = (value: string) => value.split(' · ').map(contextKey).filter(Boolean);
+    const incoming = contextParts(context);
+    if (group.some((p) => {
+      const existing = contextParts(p.context);
+      const compatible = incoming.every((part) => existing.includes(part)) || existing.every((part) => incoming.includes(part));
+      return compatible && busDistanceMeters(p, { lat, lng }) <= (kind === 'city' ? 5_000 : 120);
+    })) return;
     const place = { id: `${key}:${group.length}`, name, context, lat, lng, kind };
     group.push(place);
     locations.set(key, group);
@@ -95,8 +102,7 @@ function pickPlaces(places: readonly BusPlace[], text: string): PlaceResolution 
   const ranked = rankedPlaces(places, text);
   if (!ranked.length) return { type: 'missing' };
   const best = ranked[0];
-  const choices = ranked.filter(({ order, place }) => order === best.order
-    && (order !== 0 || place.id === best.place.id || busDistanceMeters(best.place, place) > 150));
+  const choices = ranked.filter(({ order }) => order === best.order);
   if (best.order === 0 && choices.length === 1) return { type: 'found', place: best.place };
   return { type: 'choices', places: choices.slice(0, 6).map(({ place }) => place) };
 }
@@ -112,9 +118,11 @@ export async function resolveBusPlace(places: readonly BusPlace[], query: string
   if (!allowExternal || normalize(query).length < 2) return { type: 'missing' };
   const url = new URL('https://photon.komoot.io/api/');
   url.search = new URLSearchParams({ q: query.trim(), limit: '8', lang: 'default' }).toString();
-  const response = await request(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(7000)]), credentials: 'omit', referrerPolicy: 'no-referrer' });
-  if (!response.ok) throw new Error(`Geocoder returned HTTP ${response.status}`);
-  const data = await response.json() as { features?: PhotonFeature[] } | null;
+  const data = await withRequestDeadline(signal, 7000, async (scoped) => {
+    const response = await request(url, { signal: scoped, credentials: 'omit', referrerPolicy: 'no-referrer' });
+    if (!response.ok) throw new Error(`Geocoder returned HTTP ${response.status}`);
+    return await response.json() as { features?: PhotonFeature[] } | null;
+  });
   if (!Array.isArray(data?.features)) throw new Error('Malformed geocoder response');
   const resolved: BusPlace[] = [];
   for (const [index, feature] of data.features.slice(0, 8).entries()) {
