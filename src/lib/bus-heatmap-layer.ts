@@ -3,10 +3,16 @@ import type { BusHeatPoint } from './bus-heatmap';
 
 const SCALE = 0.5;
 const RADIUS = 34; // CSS pixels; a visual neighborhood, not a walking-distance claim.
-const MAX_ALPHA = 0.55;
+// Lift sparse service without letting dense regions obscure place names.
+// The display curve is independent of hue and fixed across viewports.
+const MAX_ALPHA = 0.36;
+const DISPLAY_ALPHA = Array.from({ length: 256 }, (_, density) => {
+  const body = ((density * 265) / (255 * (density + 10))) ** 0.6;
+  return Math.round(255 * MAX_ALPHA * body * Math.min(1, density / 7));
+});
 const COLORS = [[14, 165, 233], [16, 185, 129], [250, 204, 21], [234, 88, 12], [220, 38, 38]];
 const PALETTE = Array.from({ length: 256 }, (_, value) => {
-  const position = value / 255 * (COLORS.length - 1);
+  const position = (value / 255) ** 0.72 * (COLORS.length - 1);
   const index = Math.floor(position);
   return COLORS[index].map((channel, i) => Math.round(channel + (position - index) * ((COLORS[index + 1]?.[i] ?? channel) - channel)));
 });
@@ -37,7 +43,9 @@ export function mountBusHeatmap(map: L.Map, points: readonly BusHeatPoint[], onV
   }
   const fade = brush.createRadialGradient(radius, radius, 0, radius, radius, radius);
   fade.addColorStop(0, 'black');
-  fade.addColorStop(0.45, 'rgba(0,0,0,0.55)');
+  fade.addColorStop(0.35, 'rgba(0,0,0,0.58)');
+  fade.addColorStop(0.65, 'rgba(0,0,0,0.18)');
+  fade.addColorStop(0.85, 'rgba(0,0,0,0.035)');
   fade.addColorStop(1, 'transparent');
   brush.fillStyle = fade;
   brush.fillRect(0, 0, kernel.width, kernel.height);
@@ -60,7 +68,7 @@ export function mountBusHeatmap(map: L.Map, points: readonly BusHeatPoint[], onV
       if (x + radius <= 0 || x - radius >= width || y + radius <= 0 || y - radius >= height) continue;
       // Leave room for many neighboring regions to overlap at province zoom.
       // A fixed scale keeps colors comparable while panning or filtering.
-      context.globalAlpha = -Math.expm1(-departures / 85);
+      context.globalAlpha = -Math.expm1(-departures / 55);
       context.drawImage(kernel, x - radius, y - radius);
       left = Math.min(left, Math.max(0, x - radius));
       top = Math.min(top, Math.max(0, y - radius));
@@ -82,7 +90,7 @@ export function mountBusHeatmap(map: L.Map, points: readonly BusHeatPoint[], onV
       image.data[index] = red;
       image.data[index + 1] = green;
       image.data[index + 2] = blue;
-      image.data[index + 3] = Math.round(density * MAX_ALPHA);
+      image.data[index + 3] = DISPLAY_ALPHA[density];
     }
     context.putImageData(image, left, top);
     canvas.style.width = `${size.x}px`;

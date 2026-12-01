@@ -77,14 +77,23 @@ try {
       const high = sample('高频');
       const low = sample('低频');
       const neighbor = sample('近邻');
+      const feather = [0, 4, 8, 12, 17, 20].map((offset) => pixel([low[0] + offset, low[1]])[3]);
       return [pixel(high), pixel(low), pixel(high.map((pos, i) => (pos + neighbor[i]) / 2)),
-        canvas.width, rect.width, pixel(sample('高频', 'boarding'))];
+        canvas.width, rect.width, pixel(sample('高频', 'boarding')), feather];
     });
     assert.equal(await overviewOpacity(), 0.09, 'overview routes must remain visible but subdued behind the heat');
-    const [high, low, between, pixels, cssWidth, board] = await readPixels();
+    const [high, low, between, pixels, cssWidth, board, feather] = await readPixels();
+    assert(low[3] >= 24, `one departure should be visible over the basemap: ${low}`);
+    assert(feather.at(-1) === 0 && feather.every((alpha, i) => !i || alpha <= feather[i - 1])
+      && new Set(feather).size >= 4, `isolated hotspot should feather smoothly: ${feather}`);
     assert.equal(board[3], 0, 'the boarding-only hub must not be colored');
     assert(high[0] > low[0] && high[3] > low[3] && low[3] > 0, `frequency should warm the pixels: ${high} vs ${low}`);
-    assert(high[3] <= 145 && between[3] > low[3], 'nearby hotspots should merge without obscuring the map');
+    assert(high[3] <= 92 && between[3] > low[3], 'nearby hotspots should merge without obscuring the map');
+    assert(await heat.evaluate((canvas) => {
+      const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+      for (let index = 3; index < data.length; index += 4) if (data[index] > 92) return false;
+      return true;
+    }), 'combined hotspots must never exceed the opacity cap');
     assert(high[3] < 90, 'moderate counts must leave headroom for densely served regions');
     assert(pixels <= Math.ceil(cssWidth / 2), 'heat should rasterize below screen resolution');
     // Leaflet keyboard pans without relying on covered portions of the map.
@@ -117,7 +126,8 @@ try {
         for (let index = 3; index < data.length; index += 4) max = Math.max(max, data[index]);
         return max;
       });
-      assert(maxAfterFilter > 0 && maxAfterFilter < high[3] / 2, 'filter must erase the removed high-frequency hotspot');
+      assert(Math.abs(maxAfterFilter - low[3]) <= 4 && maxAfterFilter < high[3],
+        'filter must erase the stronger hotspot without rescaling the remaining one');
       await panel.getByRole('button', { name: /看线路/ }).first().click();
       await map.locator('path.bus-line-casing').first().waitFor({ state: 'attached' });
       await heat.waitFor({ state: 'detached' });
