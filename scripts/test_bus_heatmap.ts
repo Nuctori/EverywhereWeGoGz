@@ -17,11 +17,21 @@ function weightAt(points: ReturnType<typeof buildBusHeatPoints>, lat: number, ln
   return points.find(({ point }) => Math.abs(point[0] - lat) < 1e-5 && Math.abs(point[1] - lng) < 1e-5)?.departures;
 }
 
-test('contributes each distinct published line time once per position, including arrival stops', () => {
-  const points = buildBusHeatPoints([line, line, { ...line, id: 'b', departTimes: ['7:45', '08:00'] }], wgs);
+test('counts a line once per arrival area, excludes boarding-only points, and keeps separate destinations', () => {
+  const other = { ...alight, lat: 24.2 };
+  const multi = { ...line, stops: [...line.stops, { ...alight, lng: 113.31 }, other] };
+  const points = buildBusHeatPoints([multi, multi, { ...line, id: 'b', departTimes: ['7:45', '08:00'] }], wgs);
   assert.equal(points.length, 2);
-  assert.equal(weightAt(points, board.lat, board.lng), 4);
+  assert.equal(weightAt(points, board.lat, board.lng), undefined);
   assert.equal(weightAt(points, alight.lat, alight.lng), 4);
+  assert.equal(weightAt(points, other.lat, other.lng), 2);
+});
+
+test('a stop-level filter does not color unrelated arrival areas of a matching line', () => {
+  const other = { ...alight, name: '另一个终点', lat: 24.2 };
+  const points = buildBusHeatPoints([{ ...line, stops: [...line.stops, other] }], wgs,
+    (_line: BusLine, stop: BusLineStop) => stop.name === other.name);
+  assert.deepEqual(points, [{ point: [other.lat, other.lng], departures: 2 }]);
 });
 
 test('aligns mixed source coordinates to both kinds of basemap', () => {
@@ -31,10 +41,10 @@ test('aligns mixed source coordinates to both kinds of basemap', () => {
   }) };
   const wgsPoints = buildBusHeatPoints([line, gcjLine], wgs);
   const gcjPoints = buildBusHeatPoints([line, gcjLine], gcj);
-  assert.equal(wgsPoints.length, 2);
-  assert.equal(gcjPoints.length, 2);
-  assert.equal(weightAt(wgsPoints, board.lat, board.lng), 4);
-  assert.equal(weightAt(gcjPoints, ...wgs84PointForProvider(board, gcj)), 4);
+  assert.equal(wgsPoints.length, 1);
+  assert.equal(gcjPoints.length, 1);
+  assert.equal(weightAt(wgsPoints, alight.lat, alight.lng), 4);
+  assert.equal(weightAt(gcjPoints, ...wgs84PointForProvider(alight, gcj)), 4);
 });
 
 test('does not fabricate density from station-less departures or unmapped segmented schedules', () => {

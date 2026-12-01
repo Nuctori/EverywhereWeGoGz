@@ -58,8 +58,9 @@ export function mountBusHeatmap(map: L.Map, points: readonly BusHeatPoint[], onV
       const pixel = map.latLngToContainerPoint(point);
       const x = Math.round(pixel.x * SCALE), y = Math.round(pixel.y * SCALE);
       if (x + radius <= 0 || x - radius >= width || y + radius <= 0 || y - radius >= height) continue;
-      // Use a fixed reference scale so map motion and filtering don't redefine the colors.
-      context.globalAlpha = departures / (departures + 6);
+      // Leave room for many neighboring regions to overlap at province zoom.
+      // A fixed scale keeps colors comparable while panning or filtering.
+      context.globalAlpha = -Math.expm1(-departures / 85);
       context.drawImage(kernel, x - radius, y - radius);
       left = Math.min(left, Math.max(0, x - radius));
       top = Math.min(top, Math.max(0, y - radius));

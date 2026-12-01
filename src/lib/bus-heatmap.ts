@@ -1,9 +1,11 @@
 import type { BusLine } from '@/types/bus';
 import { isBusMapPoint } from './bus-map-layer';
 import { busPointForProvider, wgs84PointForProvider } from './bus-route-geometry';
-import type { MapTileProvider } from './map-tile-pool';
+import { gcj02ToWgs84, type MapTileProvider } from './map-tile-pool';
 
-export const BUS_HEATMAP_MIN_ZOOM = 13;
+// Roughly 13 km across Guangdong: suppress duplicate stops on the same
+// service without merging well-separated destinations into one sample.
+const ARRIVAL_CELL_DEGREES = 0.125;
 export type BusHeatPoint = { point: [number, number]; departures: number };
 
 function countReferenceDepartures(times: readonly string[]) {
@@ -16,7 +18,10 @@ function countReferenceDepartures(times: readonly string[]) {
 }
 
 /** Reference line times, not station-specific timetables or real-time availability. */
-export function buildBusHeatPoints(lines: readonly BusLine[], provider: MapTileProvider): BusHeatPoint[] {
+export function buildBusHeatPoints(
+  lines: readonly BusLine[], provider: MapTileProvider,
+  matchesArrival?: (line: BusLine, stop: BusLine['stops'][number]) => boolean,
+): BusHeatPoint[] {
   const samples = new Map<string, BusHeatPoint>();
   const seenLines = new Set<string>();
   for (const line of lines) {
@@ -30,16 +35,17 @@ export function buildBusHeatPoints(lines: readonly BusLine[], provider: MapTileP
     const convert = line.coordinateSystem === 'wgs84' ? wgs84PointForProvider : busPointForProvider;
     const seenStops = new Set<string>();
     for (const stop of line.stops) {
-      if ((stop.precision && stop.precision !== 'node') || !isBusMapPoint(stop)) continue;
-      const point = convert(stop, provider);
-      // Metre-scale cell: merge identical positions across coordinate systems
-      // without moving the hotspot or merging distinct nearby stops.
-      const key = `${Math.round(point[0] * 1e5)}:${Math.round(point[1] * 1e5)}`;
+      if (stop.role !== 'alight' || (stop.precision && stop.precision !== 'node') || !isBusMapPoint(stop)) continue;
+      if (matchesArrival && !matchesArrival(line, stop)) continue;
+      // Key in a common coordinate system so changing the basemap cannot
+      // change service density. Paint at a verified stop, not a cell center.
+      const [lat, lng] = line.coordinateSystem === 'wgs84' ? [stop.lat, stop.lng] : gcj02ToWgs84(stop.lat, stop.lng);
+      const key = `${Math.round(lat / ARRIVAL_CELL_DEGREES)}:${Math.round(lng / ARRIVAL_CELL_DEGREES)}`;
       if (seenStops.has(key)) continue;
       seenStops.add(key);
       const sample = samples.get(key);
       if (sample) sample.departures += departures;
-      else samples.set(key, { point, departures });
+      else samples.set(key, { point: convert(stop, provider), departures });
     }
   }
   return [...samples.values()];

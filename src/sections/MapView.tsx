@@ -19,7 +19,7 @@ import type { BusJourney } from '@/lib/bus-journey';
 import { gcj02ToWgs84, MAP_TILE_PROVIDERS, wgs84ToGcj02, type MapTileProvider } from '@/lib/map-tile-pool';
 import { busPointForProvider, wgs84PointForProvider } from '@/lib/bus-route-geometry';
 import { busLineOpacity, busLineWeight, busMapLevel, busThroughPaneOpacity, hasVisibleBusStop, matchesBusCities, isBusMapPoint, limitBusMapRoutes, limitBusMapStops, type BusScreenSegment } from '@/lib/bus-map-layer';
-import { buildBusHeatPoints, BUS_HEATMAP_MIN_ZOOM } from '@/lib/bus-heatmap';
+import { buildBusHeatPoints } from '@/lib/bus-heatmap';
 import { mountBusHeatmap } from '@/lib/bus-heatmap-layer';
 import type { BusLine, BusLineStop, BusOriginCity, BusRoute } from '@/types/bus';
 import type { TourSummary } from '@/types/tour';
@@ -816,11 +816,13 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   const tileLoadCountRef = useRef(0);
   const tileErrorCountRef = useRef(0);
   const tileError = providerIndex >= MAP_TILE_PROVIDERS.length;
-  const heatEnabled = busLayerEnabled && !tourLayerEnabled && mapZoom >= BUS_HEATMAP_MIN_ZOOM
+  const heatEnabled = busLayerEnabled && !tourLayerEnabled && busMapLevel(mapZoom, false) === 'overview'
     && !journeyOpen && !focusedBusLine && !activeBusRoute && !selectedStop && !nearbyPreview && !tileError;
   const heatPoints = useMemo(() => heatEnabled
-    ? buildBusHeatPoints(visibleBusLines, MAP_TILE_PROVIDERS[providerIndex]) : [],
-  [heatEnabled, providerIndex, visibleBusLines]);
+    ? buildBusHeatPoints(visibleBusLines, MAP_TILE_PROVIDERS[providerIndex],
+      (line, stop) => matchesBusArrival(busDestinationQuery, line.destinationCity, stop.name)) : [],
+  [busDestinationQuery, heatEnabled, providerIndex, visibleBusLines]);
+  const showHeatLegend = heatEnabled && visibleHeat?.points === heatPoints && visibleHeat.expanded === expanded;
   const visiblePlaces = useMemo(() => places.filter((place) => place.tourCount > 0), [places]);
   const selectedTours = useMemo(() => {
     if (!selectedPlace) return [];
@@ -1113,7 +1115,8 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       const zoom = map.getZoom();
       throughPane.style.opacity = String(busThroughPaneOpacity(zoom));
       const level = busMapLevel(zoom, Boolean(focusedBusLine));
-      overviewPane.style.opacity = String(busLineOpacity(level === 'overview' ? 'overview' : 'routes', zoom, false));
+      overviewPane.style.opacity = String(level === 'overview' && showHeatLegend
+        ? 0.09 : busLineOpacity(level === 'overview' ? 'overview' : 'routes', zoom, false));
       const size = map.getSize();
       const viewport = L.bounds(L.point(0, 0), size);
       const center = size.divideBy(2);
@@ -1282,7 +1285,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       map.off('moveend', render);
     };
     // 选中站点也要重画：只保留经过该站的线路。
-  }, [busData, busLayerEnabled, expanded, focusedBusLine, hasCityFilter, journeyOpen, providerIndex, visibleBusLines, selectedStop, stopAssociations]);
+  }, [busData, busLayerEnabled, expanded, focusedBusLine, hasCityFilter, journeyOpen, providerIndex, showHeatLegend, visibleBusLines, selectedStop, stopAssociations]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1501,10 +1504,10 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
               : '附近有站的线路更醒目 · 全部线路可在右侧查看'}
           </span>
         )}
-        {heatEnabled && visibleHeat?.points === heatPoints && visibleHeat.expanded === expanded && (
+        {showHeatLegend && (
           <div className="pointer-events-none flex items-center gap-1.5 rounded-full bg-white/95 px-2.5 py-1 text-[10px] font-medium text-stone-700 shadow-sm">
             <span aria-hidden="true" className="h-1.5 w-8 rounded-full bg-[linear-gradient(90deg,#0ea5e9,#10b981,#facc15,#ea580c,#dc2626)]" />
-            颜色越暖，参考班次越多
+            颜色越暖，到这里的参考班次越多
           </div>
         )}
         {busLayerEnabled && busLoading && !busData && (

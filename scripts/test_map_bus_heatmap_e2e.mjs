@@ -12,10 +12,11 @@ const point = (name, lng, role) => ({ name, lat, lng, role });
 const line = (id, destinationCity, lng, count) => ({
   id, name: id, coordinateSystem: 'gcj02', originCity: '广州市', destinationCity, priceFen: 5000,
   departTimes: Array.from({ length: count }, (_, i) => `${String(i + 6).padStart(2, '0')}:00`),
-  stops: [point(`${id}上车`, lng, 'board'), { ...point(`${id}下车`, lng, 'alight'), lat: lat + 0.06 }],
+  // Place the boarding-only hub far from all destinations at province zoom.
+  stops: [point(`${id}上车`, center, 'board'), { ...point(`${id}下车`, lng, 'alight'), lat: lat + 0.75 }],
 });
-const routes = [line('高频', '惠州市', center - 0.013, 12), line('低频', '佛山市', center + 0.013, 1),
-  line('近邻', '惠州市', center - 0.007, 6)];
+const routes = [line('高频', '惠州市', center - 1, 12), line('低频', '佛山市', center + 1, 1),
+  line('近邻', '惠州市', center - 0.68, 6)];
 const fixture = (entries) => ({ generatedAt: '2026-12-01', source: { providers: ['test'] }, routes: entries });
 const service = { generatedAt: '2026-12-01', coordinateSystem: 'gcj02',
   source: { provider: 'test', api: '', pulledAt: '', note: '' },
@@ -44,7 +45,8 @@ try {
     const tour = page.getByRole('button', { name: /^(旅行团 ·|显示旅行团)/ });
     const bus = page.getByRole('button', { name: /^(点亮巴士线路|站点巴士)/ });
     const heat = map.locator('canvas.bus-departure-heatmap');
-    const legend = page.getByText('颜色越暖，参考班次越多');
+    const legend = page.getByText('颜色越暖，到这里的参考班次越多');
+    const overviewOpacity = () => map.locator('[data-bus-overview-pane]').evaluate((pane) => Number(getComputedStyle(pane).opacity));
     await bus.click();
     await map.locator('path.bus-line-detail').first().waitFor({ state: 'attached' });
     await page.getByText('正在补充其他巴士线路…', { exact: true }).waitFor({ state: 'hidden' });
@@ -56,13 +58,8 @@ try {
         await page.locator(`[aria-label="旅行目的地地图"][data-map-zoom="${next}"]`).waitFor();
       }
     }
-    await zoomTo(12);
-    await tour.click();
-    assert.equal(await heat.count(), 0, 'the bus-only map must not render heat below street zoom');
-    // Keep the existing zoom diagnostic available until reaching the exact threshold.
-    await tour.click();
-    await zoomTo(13);
-    assert.equal(await heat.count(), 0, 'the mixed map must not render heat even at street zoom');
+    await zoomTo(7);
+    assert.equal(await heat.count(), 0, 'the mixed map must not render heat at province zoom');
     await tour.click();
     await heat.waitFor({ timeout: 6000 });
     await legend.waitFor();
@@ -70,43 +67,59 @@ try {
     const readPixels = () => heat.evaluate((canvas) => {
       const rect = canvas.getBoundingClientRect();
       const context = canvas.getContext('2d');
-      const sample = (name) => {
-        const stop = canvas.closest('.leaflet-container').querySelector(`[data-stop-name="${name}上车"]`);
-        const { x, y, width, height } = stop.getBoundingClientRect();
-        return [(x + width / 2 - rect.x) * canvas.width / rect.width, (y + height / 2 - rect.y) * canvas.height / rect.height];
+      const sample = (name, endpoint = 'arrival') => {
+        const path = canvas.closest('.leaflet-container').querySelector(`path.bus-line-detail[data-bus-line="${name}"]`);
+        const marker = path.getPointAtLength(endpoint === 'arrival' ? path.getTotalLength() : 0);
+        const { x, y } = new DOMPoint(marker.x, marker.y).matrixTransform(path.getScreenCTM());
+        return [(x - rect.x) * canvas.width / rect.width, (y - rect.y) * canvas.height / rect.height];
       };
       const pixel = ([x, y]) => [...context.getImageData(Math.round(x), Math.round(y), 1, 1).data];
       const high = sample('高频');
       const low = sample('低频');
       const neighbor = sample('近邻');
       return [pixel(high), pixel(low), pixel(high.map((pos, i) => (pos + neighbor[i]) / 2)),
-        canvas.width, rect.width];
+        canvas.width, rect.width, pixel(sample('高频', 'boarding'))];
     });
-    const [high, low, between, pixels, cssWidth] = await readPixels();
+    assert.equal(await overviewOpacity(), 0.09, 'overview routes must remain visible but subdued behind the heat');
+    const [high, low, between, pixels, cssWidth, board] = await readPixels();
+    assert.equal(board[3], 0, 'the boarding-only hub must not be colored');
     assert(high[0] > low[0] && high[3] > low[3] && low[3] > 0, `frequency should warm the pixels: ${high} vs ${low}`);
     assert(high[3] <= 145 && between[3] > low[3], 'nearby hotspots should merge without obscuring the map');
+    assert(high[3] < 90, 'moderate counts must leave headroom for densely served regions');
     assert(pixels <= Math.ceil(cssWidth / 2), 'heat should rasterize below screen resolution');
     // Leaflet keyboard pans without relying on covered portions of the map.
     await map.focus();
     await page.keyboard.press('ArrowLeft');
     await page.waitForFunction(() => !document.querySelector('.leaflet-pan-anim'));
-    assert.deepEqual((await readPixels()).slice(0, 3), [high, low, between], 'pixels remain anchored after panning');
+    const [pannedHigh, pannedLow] = await readPixels();
+    assert(pannedHigh[3] > pannedLow[3] && Math.abs(pannedHigh[3] - high[3]) <= 4, 'heat tracks its arrival after panning');
     await tour.click();
     await heat.waitFor({ state: 'detached' });
+    assert.equal(await overviewOpacity(), 0.22, 'mixed overview restores the normal route opacity');
     await tour.click();
     await heat.waitFor();
-    await zoomTo(12);
+    await zoomTo(8);
     await heat.waitFor({ state: 'detached' });
     await zoomTo(13);
+    assert.equal(await heat.count(), 0, 'street zoom must no longer show heat');
+    await zoomTo(7);
     await heat.waitFor();
     if (viewport.width > 640) {
-      const filter = page.locator('[data-bus-panel] input[type=search]');
+      const panel = page.locator('[data-bus-panel]');
+      const filter = panel.locator('input[type=search]');
       await filter.fill('佛山');
       await filter.press('Enter');
-      await map.locator('[data-stop-name="高频上车"]').waitFor({ state: 'detached' });
+      await map.locator('path[data-bus-line="高频"]').waitFor({ state: 'detached' });
       await heat.waitFor();
-      await map.locator('[data-stop-name="低频上车"]').click();
-      await page.getByRole('region', { name: '站点详情' }).waitFor();
+      const maxAfterFilter = await heat.evaluate((canvas) => {
+        const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+        let max = 0;
+        for (let index = 3; index < data.length; index += 4) max = Math.max(max, data[index]);
+        return max;
+      });
+      assert(maxAfterFilter > 0 && maxAfterFilter < high[3] / 2, 'filter must erase the removed high-frequency hotspot');
+      await panel.getByRole('button', { name: /看线路/ }).first().click();
+      await map.locator('path.bus-line-casing').first().waitFor({ state: 'attached' });
       await heat.waitFor({ state: 'detached' });
     } else {
       await page.getByRole('button', { name: '查路线', exact: true }).click();
