@@ -19,6 +19,8 @@ import type { BusJourney } from '@/lib/bus-journey';
 import { gcj02ToWgs84, MAP_TILE_PROVIDERS, wgs84ToGcj02, type MapTileProvider } from '@/lib/map-tile-pool';
 import { busPointForProvider, wgs84PointForProvider } from '@/lib/bus-route-geometry';
 import { busLineOpacity, busLineWeight, busMapLevel, busThroughPaneOpacity, hasVisibleBusStop, matchesBusCities, isBusMapPoint, limitBusMapRoutes, limitBusMapStops, type BusScreenSegment } from '@/lib/bus-map-layer';
+import { buildBusHeatPoints, BUS_HEATMAP_MIN_ZOOM } from '@/lib/bus-heatmap';
+import { mountBusHeatmap } from '@/lib/bus-heatmap-layer';
 import type { BusLine, BusLineStop, BusOriginCity, BusRoute } from '@/types/bus';
 import type { TourSummary } from '@/types/tour';
 
@@ -653,6 +655,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   const [clusterPlaces, setClusterPlaces] = useState<MapTourLocation[]>([]);
   const [tourLayerEnabled, setTourLayerEnabled] = useState(true);
   const [mapZoom, setMapZoom] = useState(DEFAULT_ZOOM);
+  const [visibleHeat, setVisibleHeat] = useState<{ points: ReturnType<typeof buildBusHeatPoints>; expanded: boolean } | null>(null);
   const [selectedBusLine, setSelectedBusLine] = useState<BusLine | null>(null);
   // 点一个站点时，用户真正想知道的是"我在这儿能坐哪些车、几点走"，所以要按站点聚合线路。
   const [selectedStop, setSelectedStop] = useState<BusStopSelection | null>(null);
@@ -813,6 +816,11 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   const tileLoadCountRef = useRef(0);
   const tileErrorCountRef = useRef(0);
   const tileError = providerIndex >= MAP_TILE_PROVIDERS.length;
+  const heatEnabled = busLayerEnabled && !tourLayerEnabled && mapZoom >= BUS_HEATMAP_MIN_ZOOM
+    && !journeyOpen && !focusedBusLine && !activeBusRoute && !selectedStop && !nearbyPreview && !tileError;
+  const heatPoints = useMemo(() => heatEnabled
+    ? buildBusHeatPoints(visibleBusLines, MAP_TILE_PROVIDERS[providerIndex]) : [],
+  [heatEnabled, providerIndex, visibleBusLines]);
   const visiblePlaces = useMemo(() => places.filter((place) => place.tourCount > 0), [places]);
   const selectedTours = useMemo(() => {
     if (!selectedPlace) return [];
@@ -860,7 +868,12 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     map.setView(DEFAULT_CENTER, DEFAULT_ZOOM);
     mapRef.current = map;
     // 缩放层级决定站点巴士的地图表现：低倍只给汇总，近了才逐条画线、再近了才画站点。
-    const syncZoom = () => setMapZoom(map.getZoom());
+    const syncZoom = () => {
+      const zoom = map.getZoom();
+      map.getContainer().setAttribute('data-map-zoom', String(zoom));
+      setMapZoom(zoom);
+    };
+    syncZoom();
     map.on('zoomend', syncZoom);
     const resizeFrame = window.requestAnimationFrame(() => map.invalidateSize());
     return () => {
@@ -977,7 +990,6 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       const maximumZoom = map.getMaxZoom();
       const atMaximumZoom = Number.isFinite(maximumZoom) && zoom >= maximumZoom;
       const atFullDetailZoom = atMaximumZoom || zoom >= FULL_DETAIL_ZOOM;
-      mapElementRef.current?.setAttribute('data-map-zoom', String(zoom));
       mapElementRef.current?.setAttribute('data-map-max-zoom', String(maximumZoom));
       const collisionRadius = markerCollisionRadius(zoom);
       const independentMarkerLimit = atFullDetailZoom ? Number.POSITIVE_INFINITY : maxIndependentMarkers(zoom);
@@ -1073,6 +1085,13 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       stops.remove();
     };
   }, [busData, busLayerEnabled, expanded, journeyOpen, providerIndex]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !heatPoints.length) return;
+    const view = { points: heatPoints, expanded };
+    return mountBusHeatmap(map, heatPoints, (visible) => setVisibleHeat(visible ? view : null));
+  }, [expanded, heatPoints]);
 
   // 站点巴士：城市概览、视野内线路、近处站点、单条线路聚焦。
   useEffect(() => {
@@ -1481,6 +1500,12 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
               : hasCityFilter ? '附近有站的线路更醒目 · 线越粗，班次越多'
               : '附近有站的线路更醒目 · 全部线路可在右侧查看'}
           </span>
+        )}
+        {heatEnabled && visibleHeat?.points === heatPoints && visibleHeat.expanded === expanded && (
+          <div className="pointer-events-none flex items-center gap-1.5 rounded-full bg-white/95 px-2.5 py-1 text-[10px] font-medium text-stone-700 shadow-sm">
+            <span aria-hidden="true" className="h-1.5 w-8 rounded-full bg-[linear-gradient(90deg,#0ea5e9,#10b981,#facc15,#ea580c,#dc2626)]" />
+            颜色越暖，参考班次越多
+          </div>
         )}
         {busLayerEnabled && busLoading && !busData && (
           <span className="rounded-full bg-white/85 px-2.5 py-1 text-[10px] text-stone-500 shadow-sm backdrop-blur">正在加载巴士线路…</span>
