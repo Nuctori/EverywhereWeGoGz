@@ -18,6 +18,10 @@ import { busLineOpacity, busLineWeight, busMapLevel, busThroughPaneOpacity, hasV
 import type { BusLine, BusLineStop, BusOriginCity, BusRoute } from '@/types/bus';
 import type { TourSummary } from '@/types/tour';
 
+const normalizeBusDestination = (value: string) => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, '');
+const matchesBusArrival = (query: string, ...labels: (string | undefined)[]) =>
+  !query || labels.some((label) => label && normalizeBusDestination(label).includes(query));
+
 const DEFAULT_CENTER: L.LatLngExpression = [23.5, 113.5];
 const DEFAULT_ZOOM = 5;
 const EMPTY_ORIGIN_SELECTION: string[] = [];
@@ -264,6 +268,7 @@ function BusRoutePanel({
   routes,
   detailLines,
   prioritizeLines,
+  query, onQueryChange, stationMatches,
   originCities,
   selectedOrigins,
   destinationCities, selectedDestinations, onToggleDestination, onClearDestinations,
@@ -282,6 +287,9 @@ function BusRoutePanel({
   routes: BusRoute[];
   detailLines: BusLine[];
   prioritizeLines: boolean;
+  query: string;
+  onQueryChange: (query: string) => void;
+  stationMatches: BusStopSelection[];
   /** 全部可选出发地（城市名，已去重排序） */
   originCities: string[];
   /** 当前勾选的出发地；空集表示不筛选 */
@@ -302,8 +310,7 @@ function BusRoutePanel({
   onClose: () => void;
   expanded: boolean;
 }) {
-  const [query, setQuery] = useState('');
-  const trimmedQuery = query.trim();
+  const trimmedQuery = normalizeBusDestination(query);
   // 注意：文件顶部从 lucide-react 引入了 Map 图标，这里不能用 `new Map()`
   // （会解析成图标组件）。城市索引按 cityId 存成普通对象即可。
   const originById = useMemo(() => {
@@ -333,53 +340,17 @@ function BusRoutePanel({
   );
   const selectedCrossBorder = selectedRoute ? selectedRoute.destination.provinceCode !== '44' : false;
 
-  // 用户是带着"从哪到哪"来的：按城市名 / 县镇名 / 站点名 / 线路名搜，比如「永汉」。
-  const cityPairMatches = useMemo(() => {
-    if (!trimmedQuery) return [];
-    return routes.filter((route) => {
-      const origin = originById[route.originCityId];
-      return (origin?.name ?? '').includes(trimmedQuery) || route.destination.name.includes(trimmedQuery);
-    });
-  }, [trimmedQuery, routes, originById]);
-
-  const lineMatches = useMemo(() => {
-    if (!trimmedQuery) return detailLines;
-    return detailLines.filter((line) => (
-      line.name.includes(trimmedQuery)
-      || (line.originCity ?? '').includes(trimmedQuery)
-      || (line.destinationCity ?? '').includes(trimmedQuery)
-      // 供应商标签也可检索：搜"广之旅""机场"能直接捞出该供应商的线路
-      || (line.supplierLabel ?? '').includes(trimmedQuery)
-      || (line.supplier ?? '').includes(trimmedQuery)
-      || line.stops.some((stop) => stop.name.includes(trimmedQuery))
-    ));
-  }, [trimmedQuery, detailLines]);
-
-  const stationMatches = useMemo(() => {
-    if (!trimmedQuery) return [];
-    const byId = new globalThis.Map<string, BusStopSelection>();
-    const add = (stops: BusRoute['stations'], role: BusLineStop['role']) => {
-      for (const stop of stops) {
-        if (!stop.name.includes(trimmedQuery) && !stop.county.includes(trimmedQuery)) continue;
-        byId.set(`${role}:${stop.id}`, { ...stop, coordinateSystem: 'gcj02', catalog: { county: stop.county, role } });
-      }
-    };
-    for (const origin of origins) add(origin.stations, 'board');
-    for (const route of routes) add(route.stations, 'alight');
-    return [...byId.entries()].sort(([, a], [, b]) => Number(b.name === trimmedQuery) - Number(a.name === trimmedQuery));
-  }, [origins, routes, trimmedQuery]);
-
-
   const renderLineList = () => (
     <section>
       <p className="px-1 text-[11px] font-medium text-stone-500">
-        具体线路 · {lineMatches.length} 条
+        具体线路 · {detailLines.length} 条
       </p>
       <div className="mt-1.5 space-y-1.5">
-        {lineMatches.map((line) => (
+        {detailLines.map((line) => (
           <button
             key={line.id}
             type="button"
+            data-bus-line-id={line.id}
             onClick={() => onSelectLine(line)}
             className="flex w-full items-center justify-between gap-3 rounded-xl border border-stone-200 bg-white px-3 py-2 text-left transition-colors hover:border-sky-300 hover:bg-sky-50/60"
           >
@@ -402,7 +373,7 @@ function BusRoutePanel({
             <span className="shrink-0 text-[11px] font-medium text-sky-700">看线路</span>
           </button>
         ))}
-        {lineMatches.length === 0 && (
+        {detailLines.length === 0 && (
           <p className="px-1 text-[11px] text-stone-400">{trimmedQuery ? `没有经过「${trimmedQuery}」的具体线路` : '没有符合筛选条件的具体线路'}</p>
         )}
       </div>
@@ -450,12 +421,12 @@ function BusRoutePanel({
 
       <div className="shrink-0 px-3 pb-2">
         <label className="relative block">
-          <span className="sr-only">搜索目的地、县镇或站点</span>
+          <span className="sr-only">筛选目的地</span>
           <input
             type="search"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜目的地 / 县镇 / 站点，如 永汉"
+            onChange={(event) => onQueryChange(event.target.value)}
+            placeholder="筛选目的地 / 下车站，如 江门"
             className="w-full rounded-full border border-stone-200 bg-white px-3 py-1.5 text-xs text-stone-800 placeholder:text-stone-400 focus:border-sky-300 focus:outline-none"
           />
         </label>
@@ -541,9 +512,10 @@ function BusRoutePanel({
           <div className="space-y-3">
             {stationMatches.length > 0 && (
               <section aria-label="滴滴站点目录" className="space-y-1.5">
-                <p className="px-1 text-[11px] text-stone-500">滴滴站点目录 · {stationMatches.length} 个</p>
-                {stationMatches.map(([key, stop]) => (
-                  <button key={key} type="button" onClick={() => onSelectStop(stop)}
+                <p className="px-1 text-[11px] text-stone-500">滴滴下车站目录 · {stationMatches.length} 个</p>
+                {detailLines.length === 0 && <p className="px-1 text-[11px] text-stone-500">仅找到下车站，暂无匹配的具体线路。</p>}
+                {stationMatches.map((stop) => (
+                  <button key={`${stop.name}:${stop.lat}:${stop.lng}`} type="button" onClick={() => onSelectStop(stop)}
                     className="block w-full rounded-xl border border-stone-200 bg-white px-3 py-2 text-left text-xs hover:border-sky-300">
                     <span className="font-medium text-stone-800">{stop.name}</span>
                     <span className="ml-2 text-stone-500">{stop.catalog?.county} · {stop.catalog?.role === 'board' ? '上车点' : '下车点'}</span>
@@ -553,10 +525,10 @@ function BusRoutePanel({
             )}
             <section>
               <p className="px-1 text-[11px] font-medium text-stone-500">
-                城市对 · {cityPairMatches.length} 条
+                城市对 · {routes.length} 条
               </p>
               <div className="mt-1.5 space-y-1.5">
-                {cityPairMatches.slice(0, 20).map((route) => (
+                {routes.slice(0, 20).map((route) => (
                   <button
                     key={route.id}
                     type="button"
@@ -574,7 +546,7 @@ function BusRoutePanel({
                     <span className="shrink-0 text-[11px] font-medium text-sky-700">看站点</span>
                   </button>
                 ))}
-                {cityPairMatches.length === 0 && (
+                {routes.length === 0 && (
                   <p className="px-1 text-[11px] text-stone-400">没有匹配的城市对</p>
                 )}
               </div>
@@ -602,9 +574,6 @@ function BusRoutePanel({
           <div className="space-y-3">
             {prioritizeLines && (
               <>
-                {selectedDestinations.length > 0 && (
-                  <p className="px-1 text-[11px] text-stone-500">目的地筛选作用于地图和城市对；这里仍列出所选出发地的全部线路。</p>
-                )}
                 {renderLineList()}
               </>
             )}
@@ -717,49 +686,68 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     }
     return [...cities].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
   }, [busData, busLineData]);
-  const hasCityFilter = selectedDestinations.length > 0
+  const [busDestinationText, setBusDestinationText] = useState('');
+  const busDestinationQuery = normalizeBusDestination(busDestinationText);
+  const hasCityFilter = Boolean(busDestinationQuery) || selectedDestinations.length > 0
     || (selectedOrigins.length > 0 && selectedOrigins.length < originCities.length);
-  const departureBusLines = useMemo(() => (busLineData?.routes ?? []).filter((line) => (
-    matchesBusCities(line.originCity, undefined, selectedOrigins, [])
-  )), [busLineData, selectedOrigins]);
-  const visibleBusLines = useMemo(() => selectedDestinations.length === 0 ? departureBusLines : departureBusLines.filter((line) => (
-    matchesBusCities(undefined, line.destinationCity, [], selectedDestinations)
-  )), [departureBusLines, selectedDestinations]);
+  const visibleBusLines = useMemo(() => (busLineData?.routes ?? []).filter((line) => (
+    matchesBusCities(line.originCity, line.destinationCity, selectedOrigins, selectedDestinations)
+    && (matchesBusArrival(busDestinationQuery, line.destinationCity)
+      || (line.segments === undefined
+        ? line.stops.some((stop) => stop.role === 'alight' && matchesBusArrival(busDestinationQuery, stop.name))
+        : line.segments.some(([from, to]) => line.stops[from]?.role === 'board'
+          && line.stops[to]?.role === 'alight' && matchesBusArrival(busDestinationQuery, line.stops[to].name))))
+  )), [busLineData, selectedOrigins, selectedDestinations, busDestinationQuery]);
   const filteredBusRoutes = useMemo(() => {
     if (!busData) return [];
     const names = new globalThis.Map(busData.origins.map(({ cityId, name }) => [cityId, name]));
     return busData.routes.filter((route) => matchesBusCities(
       names.get(route.originCityId), route.destination.name, selectedOrigins, selectedDestinations,
-    ));
-  }, [busData, selectedOrigins, selectedDestinations]);
+    ) && (matchesBusArrival(busDestinationQuery, route.destination.name)
+      || route.stations.some((stop) => matchesBusArrival(busDestinationQuery, stop.name, stop.county))));
+  }, [busData, selectedOrigins, selectedDestinations, busDestinationQuery]);
+  const stationMatches = useMemo(() => {
+    if (!busDestinationQuery) return [];
+    const byId = new globalThis.Map<number, BusStopSelection>();
+    for (const route of filteredBusRoutes) for (const stop of route.stations) {
+      if (!matchesBusArrival(busDestinationQuery, stop.name, stop.county)) continue;
+      byId.set(stop.id, { ...stop, coordinateSystem: 'gcj02', catalog: { county: stop.county, role: 'alight' } });
+    }
+    return [...byId.values()].sort((a, b) => Number(normalizeBusDestination(b.name) === busDestinationQuery)
+      - Number(normalizeBusDestination(a.name) === busDestinationQuery));
+  }, [filteredBusRoutes, busDestinationQuery]);
   const filteredBusOrigins = useMemo(() => (busData?.origins ?? []).filter((origin) => (
-    selectedDestinations.length > 0
+    (selectedDestinations.length > 0 || busDestinationQuery)
       ? filteredBusRoutes.some((route) => route.originCityId === origin.cityId)
       : matchesBusCities(origin.name, undefined, selectedOrigins, [])
-  )), [busData, filteredBusRoutes, selectedDestinations, selectedOrigins]);
+  )), [busData, filteredBusRoutes, selectedDestinations, selectedOrigins, busDestinationQuery]);
   const activeBusRoute = selectedBusRoute && filteredBusRoutes.some((route) => route.id === selectedBusRoute.id)
     ? selectedBusRoute : null;
+  const preserveBrowseViewport = useRef(false);
+  const clearBusBrowseFocus = () => {
+    if (selectedBusLine || selectedBusRoute || selectedStop) preserveBrowseViewport.current = true;
+    setSelectedBusLine(null);
+    setSelectedBusRoute(null);
+    setSelectedStop(null);
+  };
   const toggleDestination = (city: string) => {
-    const next = selectedDestinations.includes(city)
-      ? selectedDestinations.filter((item) => item !== city) : [...selectedDestinations, city];
-    setSelectedDestinations(next);
-    if (selectedBusLine && !matchesBusCities(undefined, selectedBusLine.destinationCity, [], next)) {
-      setSelectedBusLine(null);
-    }
+    clearBusBrowseFocus();
+    setSelectedDestinations((current) => current.includes(city)
+      ? current.filter((item) => item !== city) : [...current, city]);
   };
 
-  // A deliberate selection from the high-zoom departure list can preview a line outside the destination filter.
-  const focusedBusLine = selectedBusLine && departureBusLines.some((line) => line.id === selectedBusLine.id)
+  const focusedBusLine = selectedBusLine && visibleBusLines.some((line) => line.id === selectedBusLine.id)
     ? selectedBusLine : null;
 
   const toggleOrigin = (city: string) => {
+    clearBusBrowseFocus();
     const current = selectedOrigins;
     setOriginOverride(current.includes(city)
       ? current.filter((item) => item !== city)
       : [...current, city]);
   };
-  const resetOrigins = () => setOriginOverride(null);
-  const selectAllOrigins = () => setOriginOverride(originCities);
+  const resetOrigins = () => { clearBusBrowseFocus(); setOriginOverride(null); };
+  const selectAllOrigins = () => { clearBusBrowseFocus(); setOriginOverride(originCities); };
 
   const stopAssociations = useMemo(() => {
     if (!selectedStop) return [];
@@ -987,7 +975,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   // 站点巴士：城市概览、视野内线路、近处站点、单条线路聚焦。
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !busLayerEnabled || !busData || journeyPreview) return;
+    if (!map || !busLayerEnabled || !busData || journeyOpen) return;
     const provider = MAP_TILE_PROVIDERS[Math.min(providerIndex, MAP_TILE_PROVIDERS.length - 1)];
     const layer = L.layerGroup().addTo(map);
 
@@ -1151,7 +1139,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       layer.remove();
     };
     // 选中站点也要重画：只保留经过该站的线路。
-  }, [busData, busLayerEnabled, expanded, focusedBusLine, hasCityFilter, journeyPreview, providerIndex, visibleBusLines, selectedStop, stopAssociations]);
+  }, [busData, busLayerEnabled, expanded, focusedBusLine, hasCityFilter, journeyOpen, providerIndex, visibleBusLines, selectedStop, stopAssociations]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1183,6 +1171,24 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     return () => { cancelAnimationFrame(frame); layer.remove(); };
   }, [busLayerEnabled, expanded, journeyOpen, journeyPreview, providerIndex]);
 
+  // The arrival catalog is not a timetable. Show its matching stops only when
+  // no detailed route is available; do not infer missing bus lines.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !busLayerEnabled || journeyOpen || selectedStop || visibleBusLines.length > 0 || !stationMatches.length) return;
+    const provider = MAP_TILE_PROVIDERS[Math.min(providerIndex, MAP_TILE_PROVIDERS.length - 1)];
+    const layer = L.layerGroup().addTo(map);
+    for (const stop of stationMatches) {
+      if (!isBusMapPoint(stop)) continue;
+      const label = document.createElement('span');
+      label.textContent = `${stop.name} · 下车站目录`;
+      L.circleMarker(busPointForProvider(stop, provider), { radius: 5, color: '#fff', weight: 1.5,
+        fillColor: '#ff754b', fillOpacity: 1, className: 'bus-filter-arrival' })
+        .bindTooltip(label).on('click', () => { setSelectedBusRoute(null); setSelectedStop(stop); }).addTo(layer);
+    }
+    return () => { layer.remove(); };
+  }, [busLayerEnabled, expanded, journeyOpen, providerIndex, selectedStop, stationMatches, visibleBusLines.length]);
+
   // 打开巴士图层时把视野对准全部线路。展开弹窗时容器尺寸会变，fitBounds 必须等
   // 布局稳定后再来一次，否则会停在比数据范围大一倍的低缩放上。
   useEffect(() => {
@@ -1190,6 +1196,10 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     if (!map || !busLayerEnabled || !busData) return;
     // 选中线路时视野交给下面那个"收到单条线路"的 effect，避免两个 fit 互相打架。
     if (selectedBusRoute || selectedStop || selectedBusLine || journeyPreview) return;
+    if (preserveBrowseViewport.current) {
+      preserveBrowseViewport.current = false;
+      return;
+    }
 
     const provider = MAP_TILE_PROVIDERS[Math.min(providerIndex, MAP_TILE_PROVIDERS.length - 1)];
     const bounds = L.latLngBounds([
@@ -1330,6 +1340,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
         {busLayerEnabled && (
           <span className="rounded-full bg-white/85 px-2.5 py-1 text-[10px] leading-4 text-stone-500 shadow-sm backdrop-blur">
             {journeyPreview ? '实线为巴士段 · 虚线为自行衔接 · 非行车轨迹'
+              : journeyOpen ? '选择一个方案后在地图查看'
               : focusedBusLine ? '已聚焦单条线路 · 关闭详情返回'
               : mapZoom < 11 ? '附近线路 · 点线看详情，继续放大看站点'
               : hasCityFilter ? '附近有站的线路更醒目 · 线越粗，班次越多'
@@ -1486,14 +1497,17 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
         <BusRoutePanel
           origins={filteredBusOrigins}
           routes={filteredBusRoutes}
-          detailLines={mapZoom >= 11 ? departureBusLines : visibleBusLines}
+          detailLines={visibleBusLines}
+          query={busDestinationText}
+          stationMatches={stationMatches}
+          onQueryChange={(text) => { clearBusBrowseFocus(); setBusDestinationText(text); }}
           prioritizeLines={mapZoom >= 11}
           originCities={originCities}
           selectedOrigins={selectedOrigins}
           destinationCities={destinationCities}
           selectedDestinations={selectedDestinations}
           onToggleDestination={toggleDestination}
-          onClearDestinations={() => setSelectedDestinations([])}
+          onClearDestinations={() => { clearBusBrowseFocus(); setSelectedDestinations([]); }}
           myCity={defaultOrigins[0] ?? null}
           onToggleOrigin={toggleOrigin}
           onSelectAllOrigins={selectAllOrigins}

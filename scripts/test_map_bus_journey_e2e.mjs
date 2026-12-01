@@ -90,11 +90,13 @@ try {
     await results.first().waitFor({ timeout: 8000 }).catch(async (error) => { console.log(await panel.innerText()); throw error; });
     assert.match(await results.first().innerText(), /换乘一次[\s\S]*一号巴士[\s\S]*自行安排[\s\S]*二号巴士/);
     assert.match(await results.nth(1).innerText(), /直达/);
+    assert.equal(await page.locator('path.bus-line-detail, path.bus-route-line').count(), 0, 'planning results must not sit on top of unrelated browse lines');
     assert.equal(requests, 0);
     await results.first().getByRole('button', { name: '在地图查看' }).click();
     await page.locator('.bus-journey-leg').first().waitFor({ state: 'attached' });
     assert.equal(await page.locator('.bus-journey-leg').count(), 2);
     assert.equal(await page.locator('.bus-journey-connection').count(), 1);
+    assert.equal(await page.locator('path.bus-line-detail, path.bus-route-line').count(), 0, 'selected itinerary must be the only bus lines on the map');
     await panel.getByRole('button', { name: '交换出发地和目的地' }).click();
     await submit.click();
     await panel.getByText(/没有找到符合条件的巴士线路/).waitFor();

@@ -145,14 +145,31 @@ try {
 	const listedCount = await listedRoutes.count();
 	assert(listedCount >= highZoomCount, 'high zoom must list every matched route, including routes without drawable geometry');
 	assert((await routePanel.locator('h3').innerText()).includes(`${listedCount} 条`), 'high zoom heading must count the full route list');
-	const routeNames = await listedRoutes.allTextContents();
+	const destinationInput = routePanel.locator('input[type="search"]');
+	await destinationInput.fill('江门');
+	const jiangmenPaths = await detailLines.evaluateAll((paths) => paths.map((path) => path.dataset.busDestination));
+	assert(jiangmenPaths.length > 0 && jiangmenPaths.length < highZoomCount && jiangmenPaths.includes('江门市'), 'typing Jiangmen must narrow the map to matching destinations');
+	assert(await listedRoutes.count() < listedCount, 'the list must narrow with the map');
+	const yangchunLine = routePanel.locator('[data-bus-line-id="cx-0018C331-7360-4090-9412-CADB84F0D05F"]');
+	await destinationInput.fill('阳春合水汽车客运站');
+	assert(await yangchunLine.count() === 0, 'an unlinked alight row must not qualify an explicitly segmented line');
+	await destinationInput.fill('阳春春湾汽车客运站');
+	assert(await yangchunLine.count() === 1, 'a linked arrival must qualify the same line');
+	await destinationInput.fill('龙川县');
+	assert(await map.locator('.bus-filter-arrival').count() > 0 && await detailLines.count() === 0, 'catalog-only arrivals appear as stations, not inferred bus lines');
+	await destinationInput.fill('三元里');
+	assert(await detailLines.count() === 0 && await listedRoutes.count() === 0, 'a boarding-only match must not qualify as a destination');
+	await destinationInput.fill('找不到的目的地-xyz');
+	assert(await detailLines.count() === 0 && await detailStops.count() === 0 && await listedRoutes.count() === 0, 'an unmatched destination must not leave stale lines or stations');
+	await destinationInput.fill('');
+	assert(await detailLines.count() === highZoomCount, 'clearing text must restore the same selected departure-city routes');
 	await routePanel.locator('summary').filter({ hasText: '目的地' }).click();
 	await destinationGroup.getByRole('checkbox', { name: '目的地 东莞市', exact: true }).check();
 	const filteredPaths = await detailLines.evaluateAll((paths) => paths.map((path) => path.dataset.busDestination));
 	assert(filteredPaths.length > 0 && filteredPaths.length < highZoomCount && filteredPaths.every((city) => city === '东莞市'),
 		'destination must still narrow the high-zoom map');
-	assert(JSON.stringify(await listedRoutes.allTextContents()) === JSON.stringify(routeNames),
-		'high-zoom list must keep all departure-city routes despite a destination filter');
+	assert(await listedRoutes.count() > 0 && await listedRoutes.count() < listedCount,
+		'high-zoom list must honor the same destination filter as the map');
 	await routePanel.getByRole('button', { name: '清除目的地筛选' }).click();
 	await routePanel.locator('summary').filter({ hasText: '目的地' }).click();
 	assert(await detailLines.evaluateAll((paths) => paths.every((path) => path.dataset.busOrigin === '广州市')),
@@ -192,7 +209,10 @@ try {
 	assert(/上车 \d+/.test(cardText), `line card must show pickup/dropoff counts, got ${cardText.slice(0, 80)}`);
 	assert((await lines.count()) === 0 && (await detailLines.count()) === 1, "focus must hide every other line at any zoom");
 	assert((await detailStops.count()) > 0, "focused stations must be drawn without waiting for high zoom");
-	await page.getByRole("button", { name: "关闭线路详情" }).click();
+	const focusedZoom = await readZoom();
+	await destinationInput.fill('找不到的目的地-xyz');
+	assert(await readZoom() === focusedZoom && await detailLines.count() === 0, 'filtering a focused line must hide it without resetting the map');
+	await destinationInput.fill('');
 
 	// 城市对仍然可以从面板点开看它名下的上下车点。
 	// 出发地筛选：默认按 IP 城市勾选，全选后覆盖全部出发地。
