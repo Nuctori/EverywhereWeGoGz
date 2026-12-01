@@ -143,14 +143,16 @@ try {
 		'overlapping through lines must remain faint as a group');
 	const routePanel = page.locator('aside[data-bus-panel]');
 	const listedRoutes = routePanel.getByRole('button', { name: /看线路/ });
-	const listedCount = await listedRoutes.count();
-	assert(listedCount >= highZoomCount, 'high zoom must list every matched route, including routes without drawable geometry');
+	const listTotal = async () => Number((await routePanel.getByText(/^具体线路 · \d+ 条$/).innerText()).match(/\d+/)[0]);
+	const listedCount = await listTotal();
+	assert(listedCount >= highZoomCount, 'the full result count must include routes without drawable geometry');
 	assert((await routePanel.locator('h3').innerText()).includes(`${listedCount} 条`), 'high zoom heading must count the full route list');
+	assert(await listedRoutes.count() > 0, 'the first page must expose matching routes');
 	const destinationInput = routePanel.locator('input[type="search"]');
 	await destinationInput.fill('江门');
 	const jiangmenPaths = await detailLines.evaluateAll((paths) => paths.map((path) => path.dataset.busDestination));
 	assert(jiangmenPaths.length > 0 && jiangmenPaths.length < highZoomCount && jiangmenPaths.includes('江门市'), 'typing Jiangmen must narrow the map to matching destinations');
-	assert(await listedRoutes.count() < listedCount, 'the list must narrow with the map');
+	assert(await listTotal() < listedCount, 'the list must narrow with the map');
 	const yangchunLine = routePanel.locator('[data-bus-line-id="cx-0018C331-7360-4090-9412-CADB84F0D05F"]');
 	await destinationInput.fill('阳春合水汽车客运站');
 	assert(await yangchunLine.count() === 0, 'an unlinked alight row must not qualify an explicitly segmented line');
@@ -169,7 +171,7 @@ try {
 	const filteredPaths = await detailLines.evaluateAll((paths) => paths.map((path) => path.dataset.busDestination));
 	assert(filteredPaths.length > 0 && filteredPaths.length < highZoomCount && filteredPaths.every((city) => city === '东莞市'),
 		'destination must still narrow the high-zoom map');
-	assert(await listedRoutes.count() > 0 && await listedRoutes.count() < listedCount,
+	assert(await listedRoutes.count() > 0 && await listTotal() < listedCount,
 		'high-zoom list must honor the same destination filter as the map');
 	await routePanel.getByRole('button', { name: '清除目的地筛选' }).click();
 	await routePanel.locator('summary').filter({ hasText: '目的地' }).click();

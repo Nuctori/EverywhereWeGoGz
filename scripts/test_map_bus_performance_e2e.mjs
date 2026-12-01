@@ -101,7 +101,48 @@ try {
       const filtered = await lines.count();
       const afterFilter = await map.evaluate(retained);
       assert(filtered > 0 && filtered < count, `expected narrower result, got ${filtered} from ${count}`);
-      reports.push({ ...initial, count, afterPan, afterZoom, filtered, afterFilter });
+      await search.fill('');
+      const resultList = dialog.locator('[data-bus-panel] section').filter({ hasText: /具体线路 · \d+ 条/ });
+      const routeIds = () => resultList.locator('[data-bus-line-id]').evaluateAll((buttons) => buttons.map((button) => button.dataset.busLineId));
+      const firstPage = await routeIds();
+      const total = Number((await resultList.getByText(/^具体线路 · \d+ 条$/).textContent()).match(/具体线路 · (\d+) 条/)[1]);
+      console.log(JSON.stringify({ ...initial, mapPaths: count, routeRows: firstPage.length, total }));
+      if (process.env.BUS_PERF_BASELINE === '1') {
+        // Compare timing with the old list, but still check the existing map layer guarantees.
+        reports.push({ ...initial, count, afterPan, afterZoom, filtered, afterFilter });
+        continue;
+      }
+      assert(total > 40, 'real Guangzhou directory must cover more than one page');
+      assert.equal(firstPage.length, 40, `route panel mounted ${firstPage.length} rows at once`);
+      const seen = new Set(firstPage);
+      const next = resultList.getByRole('button', { name: '下一页' });
+      const previous = resultList.getByRole('button', { name: '上一页' });
+      for (let pageIndex = 1; await next.isEnabled(); pageIndex++) {
+        assert(pageIndex <= total, 'paging must reach the end');
+        await next.click();
+        const ids = await routeIds();
+        assert(ids.length > 0 && ids.length <= 40, 'the window must stay bounded on later pages');
+        for (const id of ids) {
+          assert(!seen.has(id), `route ${id} appeared on multiple pages`);
+          seen.add(id);
+        }
+      }
+      assert.equal(seen.size, total, 'all matching routes must remain reachable');
+      assert.equal(await lines.count(), count, 'paging the panel must not change the map layer');
+      await previous.click();
+      assert(await next.isEnabled(), 'previous page should restore the next action');
+      await search.fill('江门');
+      await search.fill('');
+      assert.deepEqual(await routeIds(), firstPage, 'changing and clearing the filter must return to the first page');
+      const forward = resultList.getByRole('button', { name: '下一页' });
+      await forward.focus();
+      await forward.press('Enter');
+      assert(await forward.evaluate((button) => button === document.activeElement), 'paging must retain keyboard focus');
+      const laterRoute = resultList.locator('[data-bus-line-id]').first();
+      assert(!firstPage.includes(await laterRoute.getAttribute('data-bus-line-id')), 'the next page must expose a new route');
+      await laterRoute.click();
+      await dialog.getByRole('region', { name: '线路详情', exact: true }).waitFor({ state: 'visible' });
+      reports.push({ ...initial, count, afterPan, afterZoom, filtered, afterFilter, firstPageRows: firstPage.length, reachableRoutes: seen.size });
     } finally {
       await page.close();
     }

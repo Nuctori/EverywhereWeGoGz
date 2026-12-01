@@ -11,6 +11,7 @@ import { useTourDetail } from '@/hooks/use-tour-detail';
 import { TourDetailModal } from './TourDetailModal';
 import { BusJourneyPanel } from './BusJourneyPanel';
 import { BusLineDetails } from './BusLineDetails';
+import { BusLineResults } from './BusLineResults';
 import { busLineIdentity, formatBusFare } from '@/lib/bus-line-details';
 import { buildBusPlaces } from '@/lib/bus-journey-places';
 import type { BusJourney } from '@/lib/bus-journey';
@@ -356,43 +357,12 @@ function BusRoutePanel({
   const selectedCrossBorder = selectedRoute ? selectedRoute.destination.provinceCode !== '44' : false;
 
   const renderLineList = () => (
-    <section>
-      <p className="px-1 text-[11px] font-medium text-stone-500">
-        具体线路 · {detailLines.length} 条
-      </p>
-      <div className="mt-1.5 space-y-1.5">
-        {detailLines.map((line) => (
-          <button
-            key={line.id}
-            type="button"
-            data-bus-line-id={line.id}
-            onClick={() => onSelectLine(line)}
-            className="flex w-full items-center justify-between gap-3 rounded-xl border border-stone-200 bg-white px-3 py-2 text-left transition-colors hover:border-sky-300 hover:bg-sky-50/60"
-          >
-            <span className="min-w-0">
-              <span className="block truncate text-sm font-medium text-stone-800">{line.name}</span>
-              <span className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-stone-400">
-                <span className="shrink-0 font-medium text-sky-700">{busLineIdentity(line).channel}</span>
-                {line.supplierLabel ? (
-                  <span className="shrink-0 rounded bg-amber-100 px-1 py-0.5 text-[10px] font-medium text-amber-800">
-                    {line.supplierLabel}
-                  </span>
-                ) : null}
-                <span className="truncate">
-                  {line.stops.filter((stop) => stop.role === 'board').length} 上车 ·{' '}
-                  {line.stops.filter((stop) => stop.role === 'alight').length} 下车
-                  {line.departTimes.length > 0 ? ` · ${line.departTimes.length} 班` : ''}
-                </span>
-              </span>
-            </span>
-            <span className="shrink-0 text-[11px] font-medium text-sky-700">看线路</span>
-          </button>
-        ))}
-        {detailLines.length === 0 && (
-          <p className="px-1 text-[11px] text-stone-400">{trimmedQuery ? `没有经过「${trimmedQuery}」的具体线路` : '没有符合筛选条件的具体线路'}</p>
-        )}
-      </div>
-    </section>
+    <BusLineResults
+      key={JSON.stringify([trimmedQuery, selectedOrigins, selectedDestinations])}
+      lines={detailLines}
+      query={trimmedQuery}
+      onSelect={onSelectLine}
+    />
   );
 
   return (
