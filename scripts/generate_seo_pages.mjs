@@ -1,6 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { resolveSourceDetailUrl } from '../src/lib/source-detail-url.ts';
 
 const SITE = 'https://nuctori.github.io/EverywhereWeGoGz/';
 const BRAND = '老广去边度';
@@ -69,7 +68,14 @@ function selectTours(tours, city, today, availability) {
     const quality = tour.dataQuality ?? tour.meta?.dataQuality ?? {};
     if (quality.syntheticFields?.length || quality.riskFlags?.length) continue;
     const fields = quality.fieldSources ?? {};
-    const dates = [...new Set([tour.departureDate, ...(Array.isArray(tour.departureDates) ? tour.departureDates : [])].map(departureDay).filter(Boolean))].sort();
+    const explicitDuration = /(?<![\d./~-])([1-9](?:\.\d+)?)\s*(?:天|日)(?![\d])/u.exec(title.split(/[＊*丨|]/, 1)[0]);
+    if (explicitDuration && !/[\d]\s*[/~–-]\s*[\d]\s*天/.test(title) && Number(explicitDuration[1]) !== duration) continue;
+    const rawDates = [tour.departureDate, ...(Array.isArray(tour.departureDates) ? tour.departureDates : [])].filter(value => value != null && value !== '');
+    const dates = [...new Set(rawDates.map(departureDay).filter(Boolean))].sort();
+    if ((tour.departureDates != null && !Array.isArray(tour.departureDates)) || (rawDates.length && !dates.length)) {
+      console.warn(`[seo] ${JSON.stringify(tour.id)}: no valid departure dates in a populated field; skipping`);
+      continue;
+    }
     const upcoming = dates.filter(date => date >= today);
     if (dates.length && !upcoming.length) continue;
     const listedDates = verified.has(fields.departureDates) && quality.isDepartureDateReliable !== false && quality.hasStructuredDepartureDates !== false ? upcoming.slice(0, 3) : [];
@@ -77,8 +83,8 @@ function selectTours(tours, city, today, availability) {
     const guangzhou = (isGuangzhou(departure?.city) && departure.source !== 'inferred' && departure.confidence !== 'low') || fromGuangzhou.test(title);
     let url;
     try {
-      url = new URL(resolveSourceDetailUrl(tour));
-      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) continue;
+      url = new URL(trim(tour.bookingUrl));
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hostname.endsWith('cctpage.com')) continue;
     } catch { continue; }
     if (isKnownUnavailable(availability, trim(tour.bookingUrl), today) || isKnownUnavailable(availability, url.href, today)) continue;
     const rawBoarding = trim(tour.boarding?.raw).replace(/：/g, ':');

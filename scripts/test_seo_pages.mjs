@@ -89,7 +89,7 @@ test('explicit origins, conflicting geography, lodging-only offers and cached de
     { title: '魅力韶关2天', geo: { destination: { city: '韶关', province: '广东', level: 'city' } } },
     { title: '广东佛山顺德罗浮宫索菲特酒店住宿套餐' },
     { title: '佛山已下架跟团游' },
-    { title: '广州往返佛山体验1天', departureDate: '2026-12-23', dataQuality: { isDepartureDateReliable: false, fieldSources: { departureDates: 'source' } } },
+    { title: '广州往返佛山体验2天', departureDate: '2026-12-23', dataQuality: { isDepartureDateReliable: false, fieldSources: { departureDates: 'source' } } },
     { title: '佛山酒店近万达', meta: { sourceAttributes: { productType: 'FREE_TOUR' } } },
     { title: '时间戳已过期', departureDate: '2026-11-30T23:59:59+08:00' },
     { title: '缓存时间损坏' },
@@ -101,6 +101,19 @@ test('explicit origins, conflicting geography, lodging-only offers and cached de
   assert.doesNotMatch(html, /佛山始发|深圳北站出发|魅力韶关|住宿套餐|已下架跟团游|2026-12-23|佛山酒店近万达|时间戳已过期|缓存时间损坏|点后/);
   assert.match(html, /佛山短途体验[\s\S]*?广州上车待核实/);
   assert.match(html, /广州往返佛山体验/);
+});
+
+test('malformed dates and links and contradictory durations cannot qualify an indexable page', t => {
+  const common = { destination: '珠海', duration: 3, dataQuality: { fieldSources: { departureDates: 'source' } } };
+  const root = build(t, [
+    { ...common, id: 'bad-day', source: '来源甲', title: '非法班期', departureDate: '2026-02-30', bookingUrl: 'https://example.com/day' },
+    { ...common, id: 'bad-link', source: '康辉', title: '非法链接', bookingUrl: 'javascript:alert(1)' },
+    { ...common, id: 'bad-duration', source: '来源乙', title: '澳门、珠海2天', bookingUrl: 'https://example.com/duration' },
+  ]);
+  const page = read(root, 'destinations/zhuhai/index.html');
+  assert.doesNotMatch(page, /非法班期|非法链接|澳门、珠海2天/);
+  assert.match(page, /noindex,follow/);
+  assert.doesNotMatch(read(root, 'sitemap.xml'), /destinations\/zhuhai/);
 });
 
 test('metadata of the wrong type fails closed with an actionable error', t => {
