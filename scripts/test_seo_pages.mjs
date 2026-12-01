@@ -49,7 +49,7 @@ test('eligible catalog renders home and five canonical discoverable comparison p
     assert.ok(html.includes(`rel="canonical" href="${origin}${route}"`));
     assert.match(html, new RegExp(`<h1>[^<]*${city}[^<]*</h1>`));
     assert.ok(!html.includes('noindex'));
-    assert.match(html, /data-seo-event="seo_tour_detail_click"/);
+    assert.match(html, /href="\/EverywhereWeGoGz\/#tour\?.*?" data-seo-event="seo_tour_detail_click"/);
     assert.match(html, /data-seo-event="seo_supplier_outbound_click"/);
     assert.match(html, /价格|参考价/);
     assert.ok(sitemap.includes(`<loc>${origin}${route}</loc>`));
@@ -66,7 +66,7 @@ test('thin or misleading data does not enter sitemap or impersonate a quote or l
     { ...route, title: '错误地区', geo: { ...route.geo, destination: { city: '莫斯科', province: '莫斯科' } } },
     { ...route, departureDates: ['2026-11-30', '2026-12-99', '2026-12-10'], boarding: { points: [
       { name: '甲站 09:10乙站', time: '08:30' }, { name: '丙站', time: '10:15', quota: '4人起接' },
-    ] } },
+    ], raw: '集合地点：10:15丙站（4人起接）' } },
   ]);
   const page = read(root, 'destinations/zhuhai/index.html');
   assert.match(page, /noindex,follow/);
@@ -90,11 +90,16 @@ test('explicit origins, conflicting geography, lodging-only offers and cached de
     { title: '广东佛山顺德罗浮宫索菲特酒店住宿套餐' },
     { title: '佛山已下架跟团游' },
     { title: '广州往返佛山体验1天', departureDate: '2026-12-23', dataQuality: { isDepartureDateReliable: false, fieldSources: { departureDates: 'source' } } },
+    { title: '佛山酒店近万达', meta: { sourceAttributes: { productType: 'FREE_TOUR' } } },
+    { title: '时间戳已过期', departureDate: '2026-11-30T23:59:59+08:00' },
+    { title: '缓存时间损坏' },
+    { title: '佛山短途体验', geo: { departure: { city: '广州', source: 'inferred', confidence: 'low' } }, boarding: { raw: '酒店的入住时间为15:00点后', points: [{name: '点后', time: '15:00'}] } },
   ];
-  const entries = { 'https://example.com/4': { category: 'unavailable', checked_at: '2026-11-30T12:00:00Z' } };
+  const entries = { 'https://example.com/4': { category: 'unavailable', checked_at: '2026-11-30T12:00:00Z' }, 'https://example.com/8': { category: 'unavailable', checked_at: 'invalid' } };
   const root = build(t, cases.map((x, i) => ({ ...originTour, ...x, id: `tour_${i}`, bookingUrl: `https://example.com/${i}` })), 'EverywhereWeGoGz', { entries });
   const html = read(root, 'destinations/foshan/index.html');
-  assert.doesNotMatch(html, /佛山始发|深圳北站出发|魅力韶关|住宿套餐|已下架跟团游|2026-12-23/);
+  assert.doesNotMatch(html, /佛山始发|深圳北站出发|魅力韶关|住宿套餐|已下架跟团游|2026-12-23|佛山酒店近万达|时间戳已过期|缓存时间损坏|点后/);
+  assert.match(html, /佛山短途体验[\s\S]*?广州上车待核实/);
   assert.match(html, /广州往返佛山体验/);
 });
 

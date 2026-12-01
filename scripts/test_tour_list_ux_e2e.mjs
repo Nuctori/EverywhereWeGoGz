@@ -287,6 +287,16 @@ for (const width of [390, 1440]) {
   });
 }
 
+test('城市页的片段式链接正常打开站内详情', async t => {
+  const index = JSON.parse(fs.readFileSync(path.join(root, 'data/tours-index.json'), 'utf8'));
+  const target = index.find(tour => tour.page > 0 && tour.sourceId && tour.title);
+  assert.ok(target);
+  const query = new URLSearchParams({ tour: target.id, sourceId: target.sourceId });
+  const { page, errors } = await fixture(t, 390, undefined, undefined, undefined, `#tour?${query}`);
+  await expect(page.getByRole('dialog', { name: target.title, exact: true })).toBeVisible({ timeout: 20000 });
+  assert.deepEqual(errors, []);
+});
+
 for (const version of [fixtureVersion, 'obsolete-release', undefined]) {
   test(`普通搜索独立于已恢复的 AI 推荐（${version ?? '无版本'}）`, async t => {
     const page0 = JSON.parse(fs.readFileSync(path.join(root, 'data/tours-page-0.json'), 'utf8'));

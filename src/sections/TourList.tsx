@@ -520,7 +520,11 @@ interface TourListProps {
 export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiModeStart, onClearSearch }: TourListProps) {
   const [showFilters, setShowFilters] = useState(false);
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
-  const deepLinkTarget = useMemo(() => typeof window === 'undefined' ? null : readTourDeepLink(window.location.search), []);
+  const deepLinkTarget = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const { search, hash } = window.location;
+    return readTourDeepLink(search) ?? (hash.startsWith('#tour?') ? readTourDeepLink(hash.slice(5)) : null);
+  }, []);
   const [hasAiSession, setHasAiSession] = useState(() => {
     const state = readStoredAiChatState();
     return Boolean(state.result || state.pendingPrompt || (state.messages?.length ?? 0) > 1 || readStoredAiProgress());

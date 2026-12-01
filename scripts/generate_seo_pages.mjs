@@ -25,7 +25,14 @@ const dateOnly = value => {
   const date = new Date(`${value}T00:00:00Z`);
   return !Number.isNaN(+date) && date.toISOString().slice(0, 10) === value ? value : '';
 };
-const shanghaiToday = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const chinaCalendar = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
+const shanghaiToday = () => chinaCalendar.format(new Date());
+const departureDay = value => {
+  const date = dateOnly(value);
+  if (date || typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value) || !dateOnly(value.slice(0, 10))) return date;
+  const instant = new Date(value);
+  return Number.isNaN(+instant) ? '' : chinaCalendar.format(instant);
+};
 const fromGuangzhou = /广州(?:市)?(?:出发|往返|始发)|(?:出发地|集合地)[：:\s]*广州/;
 const isGuangzhou = value => /^广州市?$/.test(trim(value));
 
@@ -40,8 +47,8 @@ function isKnownUnavailable(entries, url, today) {
   const result = entries[url];
   const checked = Date.parse(result?.checked_at);
   const dayStart = Date.parse(`${today}T00:00:00+08:00`);
-  return checked >= dayStart - 168 * 3600000 && checked < dayStart + 86400000 &&
-    ['unavailable', 'http_error'].includes(result?.category);
+  return ['unavailable', 'http_error'].includes(result?.category) &&
+    (Number.isNaN(checked) || (checked >= dayStart - 168 * 3600000 && checked < dayStart + 86400000));
 }
 
 function selectTours(tours, city, today, availability) {
@@ -55,33 +62,40 @@ function selectTours(tours, city, today, availability) {
     const source = plain(tour.source);
     const duration = tour.duration;
     if (!title || !source || !Number.isFinite(duration) || duration < 0.5 || duration > 3) continue;
-    if (lodgingOnly.test(title) || [...title.matchAll(originLabel)].some(([, place]) => !place.startsWith('广州'))) continue;
+    if (tour.meta?.sourceAttributes?.productType === 'FREE_TOUR' || lodgingOnly.test(title) ||
+      [...title.matchAll(originLabel)].some(([, place]) => !place.startsWith('广州'))) continue;
     if (trim(departure?.city) && !isGuangzhou(departure.city)) continue;
     if (destination?.level === 'city' && trim(destination.city) && destination.city.replace(/市$/, '') !== city.name) continue;
     const quality = tour.dataQuality ?? tour.meta?.dataQuality ?? {};
     if (quality.syntheticFields?.length || quality.riskFlags?.length) continue;
     const fields = quality.fieldSources ?? {};
-    const dates = [...new Set([tour.departureDate, ...(Array.isArray(tour.departureDates) ? tour.departureDates : [])].map(dateOnly).filter(Boolean))].sort();
+    const dates = [...new Set([tour.departureDate, ...(Array.isArray(tour.departureDates) ? tour.departureDates : [])].map(departureDay).filter(Boolean))].sort();
     const upcoming = dates.filter(date => date >= today);
     if (dates.length && !upcoming.length) continue;
     const listedDates = verified.has(fields.departureDates) && quality.isDepartureDateReliable !== false && quality.hasStructuredDepartureDates !== false ? upcoming.slice(0, 3) : [];
     const boarding = Array.isArray(tour.boarding?.points) ? tour.boarding.points : [];
-    const guangzhou = isGuangzhou(departure?.city) || fromGuangzhou.test(title) || boarding.some(point => isGuangzhou(point?.city));
+    const guangzhou = (isGuangzhou(departure?.city) && departure.source !== 'inferred' && departure.confidence !== 'low') || fromGuangzhou.test(title);
     let url;
     try {
       url = new URL(resolveSourceDetailUrl(tour));
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) continue;
     } catch { continue; }
     if (isKnownUnavailable(availability, trim(tour.bookingUrl), today) || isKnownUnavailable(availability, url.href, today)) continue;
+    const rawBoarding = trim(tour.boarding?.raw).replace(/：/g, ':');
     const points = boarding.flatMap(point => {
       const name = plain(point?.name);
       const time = trim(point?.time);
       const quota = plain(point?.quota);
-      // Some source parsers pack multiple timed stops into one name. Do not
-      // attach a single time/threshold to an ambiguous composite.
-      if (!name || name.length > 55 || /\d{1,2}[:：]\d{2}/.test(name)) return [];
-      const city = plain(point?.city);
-      return [`${city && !isGuangzhou(city) ? `${city} · ` : ''}${name}${/^([01]\d|2[0-3]):[0-5]\d$/.test(time) ? ` ${time}` : ''}${quota ? `（${quota}）` : ''}`];
+      if (!name || name.length > 55 || /\d{1,2}[:：]\d{2}/.test(name) ||
+        (fields.boarding && !verified.has(fields.boarding))) return [];
+      // Require a positive source-text match in an explicit departure/meeting
+      // field. A parsed name or time by itself may be a hotel check-in or a policy.
+      const line = rawBoarding.split(/\r?\n/).find(text =>
+        /^(?:集合(?:地点|时间|安排)|上车(?:地点|时间|安排)|出发(?:地点|时间)|发车时间)\s*:/.test(text.trim()) && text.includes(name));
+      if (!line) return [];
+      const matchingTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(time) &&
+        (line.includes(`${time}${name}`) || line.includes(`${time} ${name}`) || line.includes(`${name} ${time}`));
+      return [`${name}${matchingTime ? ` ${time}` : ''}${quota && line.includes(quota) ? `（${quota}）` : ''}`];
     }).slice(0, 3);
     const unit = plain(tour.priceUnit).replace(/^元\s*\/\s*/, '');
     const price = verified.has(fields.price) && Number.isFinite(tour.price) && tour.price > 0 && unit ? `¥${tour.price} / ${unit}` : '';
@@ -116,7 +130,7 @@ const card = (tour, base) => `<article class="seo-card">
 <div><dt>已公布班期</dt><dd>${tour.listedDates.length ? tour.listedDates.map(d => `<time datetime="${d}">${d}</time>`).join('、') : '待向供应商确认'}</dd></div>
 <div><dt>出发城市</dt><dd>${tour.guangzhou ? '资料标注广州' : '广州上车待核实'}</dd></div>
 <div><dt>资料所列上车点</dt><dd>${tour.points.length ? tour.points.map(esc).join('、') : '暂无明确站点和时间'}</dd></div></dl>
-<p class="seo-actions"><a href="${base}?${esc(tour.details)}" data-seo-event="seo_tour_detail_click">查看站内行程</a><a href="${esc(tour.url)}" rel="noopener noreferrer" data-seo-event="seo_supplier_outbound_click">去供应商确认</a></p></article>`;
+<p class="seo-actions"><a href="${base}#tour?${esc(tour.details)}" data-seo-event="seo_tour_detail_click">查看站内行程</a><a href="${esc(tour.url)}" rel="noopener noreferrer" data-seo-event="seo_supplier_outbound_click">去供应商确认</a></p></article>`;
 
 function renderCity(page, indexed, base, updated) {
   const { slug, name, tip, tours, indexable } = page;
