@@ -42,6 +42,19 @@ function pointForProvider(place: MapTourLocation, provider: MapTileProvider): L.
   return [place.latitude, place.longitude];
 }
 
+function buildBusLineGeometry(line: BusLine, provider: MapTileProvider) {
+  const convert = line.coordinateSystem === 'wgs84' ? wgs84PointForProvider : busPointForProvider;
+  const points = line.stops.map((stop) => isBusMapPoint(stop) ? convert(stop, provider) : null);
+  const pairs = line.segments?.length ? line.segments : points.slice(1).map((_, index) => [index, index + 1]);
+  const segments = pairs.flatMap(([from, to]) => {
+    const start = points[from];
+    const end = points[to];
+    if (!start || !end || (start[0] === end[0] && start[1] === end[1])) return [];
+    return [{ from, to, path: [start, end] }];
+  });
+  return { points, segments, paths: segments.map(({ path }) => path) };
+}
+
 function isWithinChinaCoverage(place: MapTourLocation) {
   return place.longitude >= 73 && place.longitude <= 135 && place.latitude >= 18 && place.latitude <= 54;
 }
@@ -652,7 +665,8 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   const [journeyOpen, setJourneyOpen] = useState(false);
   const [journeyPreview, setJourneyPreview] = useState<BusJourney | null>(null);
   const journeyTrigger = useRef<HTMLButtonElement>(null);
-  const busPlaces = useMemo(() => journeyOpen ? buildBusPlaces(busLineData?.routes ?? [], busData, places) : [], [journeyOpen, busLineData, busData, places]);
+  const busPlaces = useMemo(() => journeyOpen && !busLinesLoading
+    ? buildBusPlaces(busLineData?.routes ?? [], busData, places) : [], [journeyOpen, busLineData, busLinesLoading, busData, places]);
 
   function closeJourney() {
     setJourneyOpen(false);
@@ -661,9 +675,9 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   }
 
   // ---- 出发地筛选：默认勾选 IP 定位到的城市，拿不到就退回"全部" ----
-  // override = null 表示"跟随默认"；用户勾选后写值，避免在 effect 里同步 setState。
+  // Keep "all" as an intent, not a snapshot: supplemental catalogs can add cities later.
   const userCity = useUserCity();
-  const [originOverride, setOriginOverride] = useState<string[] | null>(null);
+  const [originOverride, setOriginOverride] = useState<string[] | 'all' | null>(null);
   const originCities = useMemo(() => {
     const set = new Set<string>();
     for (const line of busLineData?.routes ?? []) {
@@ -679,7 +693,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     ));
     return matched ? [matched] : EMPTY_ORIGIN_SELECTION;
   }, [originCities, userCity]);
-  const selectedOrigins = originOverride ?? defaultOrigins;
+  const selectedOrigins = originOverride === 'all' ? originCities : originOverride ?? defaultOrigins;
   const [selectedDestinations, setSelectedDestinations] = useState<string[]>([]);
   const destinationCities = useMemo(() => {
     const cities = new Set((busData?.routes ?? []).map((route) => route.destination.name));
@@ -749,7 +763,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       : [...current, city]);
   };
   const resetOrigins = () => { clearBusBrowseFocus(); setOriginOverride(null); };
-  const selectAllOrigins = () => { clearBusBrowseFocus(); setOriginOverride(originCities); };
+  const selectAllOrigins = () => { clearBusBrowseFocus(); setOriginOverride('all'); };
 
   const stopAssociations = useMemo(() => {
     if (!selectedStop) return [];
@@ -974,13 +988,30 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     };
   }, [busLayerEnabled, expanded, providerIndex, tourLayerEnabled, visiblePlaces]);
 
-  // 站点巴士：城市概览、视野内线路、近处站点、单条线路聚焦。
+  const busMapLayerRef = useRef<{ map: L.Map; layer: L.LayerGroup; stops: L.LayerGroup;
+    geometry: WeakMap<BusLine, ReturnType<typeof buildBusLineGeometry>>;
+    lines: globalThis.Map<BusLine, { path: L.Polyline; paths: L.LatLngTuple[][]; pane: string; weight: number; opacity: number; focused: boolean }>
+  } | null>(null);
+
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !busLayerEnabled || !busData || journeyOpen) return;
-    const provider = MAP_TILE_PROVIDERS[Math.min(providerIndex, MAP_TILE_PROVIDERS.length - 1)];
     const layer = L.layerGroup().addTo(map);
+    const stops = L.layerGroup().addTo(map);
+    busMapLayerRef.current = { map, layer, stops, geometry: new WeakMap(), lines: new globalThis.Map() };
+    return () => {
+      busMapLayerRef.current = null;
+      layer.remove();
+      stops.remove();
+    };
+  }, [busData, busLayerEnabled, expanded, journeyOpen, providerIndex]);
 
+  // 站点巴士：城市概览、视野内线路、近处站点、单条线路聚焦。
+  useEffect(() => {
+    const busLayer = busMapLayerRef.current;
+    if (!busLayer) return;
+    const { map, layer, stops: stopLayer, lines, geometry: cache } = busLayer;
+    const provider = MAP_TILE_PROVIDERS[Math.min(providerIndex, MAP_TILE_PROVIDERS.length - 1)];
     const mapContainer = map.getContainer();
     const panel = mapContainer.parentElement?.querySelector<HTMLElement>('[data-bus-panel]');
     // Composite the background once so overlapping routes cannot accumulate into an opaque band.
@@ -991,7 +1022,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     overviewPane.dataset.busOverviewPane = '';
     overviewPane.style.zIndex = '395';
     const render = () => {
-      layer.clearLayers();
+      stopLayer.clearLayers();
       const zoom = map.getZoom();
       throughPane.style.opacity = String(busThroughPaneOpacity(zoom));
       const level = busMapLevel(zoom, Boolean(focusedBusLine));
@@ -1006,43 +1037,44 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
         ? [focusedBusLine]
         : stationLines && stationLines.length > 0 ? stationLines : null;
       const viewLevel = focused ? 'focused' : level;
+      const clip = viewLevel !== 'focused' && !hasCityFilter;
       const candidates = (focused ?? visibleBusLines).flatMap((line) => {
-        const points = line.stops.map((stop) => !isBusMapPoint(stop) ? null : (
-          line.coordinateSystem === 'wgs84' ? wgs84PointForProvider(stop, provider) : busPointForProvider(stop, provider)
-        ));
-        const pixels = points.map((point) => point && map.latLngToContainerPoint(point));
-        const segments = line.segments?.length ? line.segments : points.slice(1).map((_, index) => [index, index + 1]);
-        const paths: [number, number][][] = [];
+        let geometry = cache.get(line);
+        if (!geometry) {
+          geometry = buildBusLineGeometry(line, provider);
+          cache.set(line, geometry);
+        }
+        const { points, segments } = geometry;
+        const pixels = clip || viewLevel === 'stops' || viewLevel === 'focused'
+          ? points.map((point) => point && map.latLngToContainerPoint(point)) : [];
+        const paths = clip ? [] as L.LatLngTuple[][] : geometry.paths;
         const visibleSegments: BusScreenSegment[] = [];
         let distance = Infinity;
-        for (const [from, to] of segments) {
-          const start = points[from];
-          const end = points[to];
+        if (clip) for (const { from, to, path } of segments) {
           const a = pixels[from];
           const b = pixels[to];
-          if (!start || !end || !a || !b || (start[0] === end[0] && start[1] === end[1])) continue;
-          if (level !== 'focused' && !hasCityFilter) {
-            const clipped = L.LineUtil.clipSegment(a, b, viewport);
-            if (!clipped) continue;
-            if (viewLevel === 'stops') visibleSegments.push(clipped);
-            distance = Math.min(distance, L.LineUtil.pointToSegmentDistance(center, clipped[0], clipped[1]));
-          }
-          paths.push([start, end]);
+          if (!a || !b) continue;
+          const clipped = L.LineUtil.clipSegment(a, b, viewport);
+          if (!clipped) continue;
+          if (viewLevel === 'stops') visibleSegments.push(clipped);
+          distance = Math.min(distance, L.LineUtil.pointToSegmentDistance(center, clipped[0], clipped[1]));
+          paths.push(path);
         }
         return paths.length || (viewLevel === 'focused' && points.some(Boolean)) ? [{ line, points, pixels, paths, distance, visibleSegments }] : [];
       });
       const displayed = viewLevel === 'focused' ? candidates : limitBusMapRoutes(candidates, viewLevel, hasCityFilter);
-      const stopCandidates = displayed.flatMap((candidate) => candidate.line.stops.flatMap((stop, index) => {
+      const showStops = viewLevel === 'focused' || viewLevel === 'stops';
+      const stopCandidates = showStops ? displayed.flatMap((candidate) => candidate.line.stops.flatMap((stop, index) => {
         const pixel = candidate.pixels[index];
         if (!pixel || (viewLevel !== 'focused' && !viewport.contains(pixel))) return [];
         return [{ ...candidate, index, x: pixel.x, y: pixel.y, exact: (stop.precision ?? 'node') === 'node' }];
-      }));
+      })) : [];
       const stops = new Set((viewLevel === 'focused' ? stopCandidates : level === 'stops' ? limitBusMapStops(stopCandidates) : [])
         .map(({ line, index }) => `${line.id}:${index}`));
 
-      const mapRect = mapContainer.getBoundingClientRect();
       const panelRect = viewLevel === 'stops' ? panel?.getBoundingClientRect() : undefined;
-      const occlusion = panelRect && panelRect.width > 0 && panelRect.height > 0 ? {
+      const mapRect = panelRect && mapContainer.getBoundingClientRect();
+      const occlusion = mapRect && panelRect && panelRect.width > 0 && panelRect.height > 0 ? {
         left: panelRect.left - mapRect.left, right: panelRect.right - mapRect.left,
         top: panelRect.top - mapRect.top, bottom: panelRect.bottom - mapRect.top,
       } : undefined;
@@ -1052,6 +1084,12 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
         local: viewLevel === 'stops' && hasVisibleBusStop(candidate.pixels, screen, occlusion),
       })).sort((a, b) => Number(a.local) - Number(b.local));
       const useOverviewPane = viewLevel === 'overview' || viewLevel === 'routes';
+      const displayedLines = new Set(styledLines.filter(({ paths }) => paths.length).map(({ line }) => line));
+      for (const [line, entry] of lines) {
+        if (displayedLines.has(line)) continue;
+        layer.removeLayer(entry.path);
+        lines.delete(line);
+      }
       for (const { line, points, paths, local } of styledLines) {
         const isSelectedLine = viewLevel === 'focused';
         const price = line.priceFen ? `¥${Math.round(line.priceFen / 100)}` : '票价未提供';
@@ -1063,38 +1101,55 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
             opacity: 0.9,
             interactive: false,
             className: 'bus-line-casing',
-          }).addTo(layer).getElement()?.setAttribute('data-bus-line', line.name);
+          }).addTo(stopLayer).getElement()?.setAttribute('data-bus-line', line.name);
         }
-        const detailLine = L.polyline(paths, {
-          // 只保留一种线：跨省/跨境线路也用同一配色，免得"灰线"变成第二种语义；
-          // 跨境信息放在 tooltip 和面板里说明。
-          color: isSelectedLine ? '#1d4ed8' : '#0284c7',
-          weight: busLineWeight(viewLevel, line.departTimes.length, local),
-          // Apply low/mid opacity to the composite, not independently to every crossing line.
-          opacity: useOverviewPane ? 1 : busLineOpacity(viewLevel, zoom, local),
-          pane: useOverviewPane ? 'busOverview' : viewLevel === 'stops' && !local ? 'busThrough' : 'overlayPane',
-          className: 'bus-line-detail',
-        });
-        detailLine.bindTooltip(
-          `${line.name} · ${line.departTimes.length} 班 · ${price}${line.carrier ? ` · ${line.carrier}` : ''}`,
-          { sticky: true },
-        );
-        // 点线路（或它的站点）就选中它：高亮、并把这趟车的范围拉进视野。
-        const selectLine = () => {
-          setSelectedPlace(null);
-          setClusterPlaces([]);
-          setSelectedBusRoute(null);
-          setSelectedBusLine(line);
-          setSelectedStop(null);
-          const bounds = L.latLngBounds(points.filter((point) => point !== null));
-          if (bounds.isValid()) map.fitBounds(bounds.pad(0.2), { maxZoom: 12, animate: false });
-        };
-        detailLine.on('click', selectLine);
-        if (paths.length) detailLine.addTo(layer);
-        detailLine.getElement()?.setAttribute('data-bus-line', line.name);
-        detailLine.getElement()?.setAttribute('data-bus-origin', line.originCity ?? '');
-        detailLine.getElement()?.setAttribute('data-bus-destination', line.destinationCity ?? '');
+        const pane = useOverviewPane ? 'busOverview' : viewLevel === 'stops' && !local ? 'busThrough' : 'overlayPane';
+        const weight = busLineWeight(viewLevel, line.departTimes.length, local);
+        const opacity = useOverviewPane ? 1 : busLineOpacity(viewLevel, zoom, local);
+        let entry = lines.get(line);
+        if (entry && (entry.pane !== pane || entry.focused || isSelectedLine)) {
+          layer.removeLayer(entry.path);
+          lines.delete(line);
+          entry = undefined;
+        }
+        if (entry) {
+          if (entry.paths !== paths && (entry.paths.length !== paths.length || entry.paths.some((path, i) => path !== paths[i]))) {
+            entry.path.setLatLngs(paths);
+            entry.paths = paths;
+          }
+          if (entry.weight !== weight || entry.opacity !== opacity) {
+            entry.path.setStyle({ weight, opacity });
+            entry.weight = weight;
+            entry.opacity = opacity;
+          }
+        } else if (paths.length) {
+          const detailLine = L.polyline(paths, {
+            color: isSelectedLine ? '#1d4ed8' : '#0284c7',
+            weight, opacity, pane, className: 'bus-line-detail',
+          });
+          detailLine.bindTooltip(
+            `${line.name} · ${line.departTimes.length} 班 · ${price}${line.carrier ? ` · ${line.carrier}` : ''}`,
+            { sticky: true },
+          );
+          detailLine.on('click', () => {
+            setSelectedPlace(null);
+            setClusterPlaces([]);
+            setSelectedBusRoute(null);
+            setSelectedBusLine(line);
+            setSelectedStop(null);
+            const bounds = L.latLngBounds(points.filter((point) => point !== null));
+            if (bounds.isValid()) map.fitBounds(bounds.pad(0.2), { maxZoom: 12, animate: false });
+          });
+          detailLine.addTo(layer);
+          detailLine.getElement()?.setAttribute('data-bus-line', line.name);
+          detailLine.getElement()?.setAttribute('data-bus-origin', line.originCity ?? '');
+          detailLine.getElement()?.setAttribute('data-bus-destination', line.destinationCity ?? '');
+          lines.set(line, { path: detailLine, paths, pane, weight, opacity, focused: isSelectedLine });
+        }
+      }
 
+      for (const { line, points } of styledLines) {
+        if (stops.size === 0) break;
         line.stops.forEach((stop, index) => {
           const point = points[index];
           if (!point || !stops.has(`${line.id}:${index}`)) return;
@@ -1123,7 +1178,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
             setSelectedBusLine(null);
             setSelectedStop({ ...stop, coordinateSystem: line.coordinateSystem });
           });
-          stopMarker.addTo(layer);
+          stopMarker.addTo(stopLayer);
           stopMarker.getElement()?.setAttribute('data-line-role', stop.role);
           stopMarker.getElement()?.setAttribute('data-stop-name', stop.name);
           if (approximate) stopMarker.getElement()?.setAttribute('data-stop-precision', stop.precision ?? 'county');
@@ -1138,7 +1193,6 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     return () => {
       panelObserver?.disconnect();
       map.off('moveend', render);
-      layer.remove();
     };
     // 选中站点也要重画：只保留经过该站的线路。
   }, [busData, busLayerEnabled, expanded, focusedBusLine, hasCityFilter, journeyOpen, providerIndex, visibleBusLines, selectedStop, stopAssociations]);
@@ -1351,6 +1405,13 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
         )}
         {busLayerEnabled && busLoading && !busData && (
           <span className="rounded-full bg-white/85 px-2.5 py-1 text-[10px] text-stone-500 shadow-sm backdrop-blur">正在加载巴士线路…</span>
+        )}
+        {busLayerEnabled && !journeyOpen && (busLinesLoading || busLinesError || busLinesIncomplete) && (
+          <div className="rounded-full bg-white/90 px-2.5 py-1 text-[10px] text-stone-600 shadow-sm">
+            <span role="status">{busLinesLoading ? (busLineData ? '正在补充其他巴士线路…' : '正在加载线路明细…')
+              : busLinesError ? '线路明细暂时无法加载' : '部分巴士线路未加载'}</span>
+            {!busLinesLoading && <button type="button" onClick={retryBusLines} className="ml-2 font-medium text-sky-700 underline">重试</button>}
+          </div>
         )}
         {busLayerEnabled && busError && (
           <button type="button" onClick={retryBusRoutes} className="inline-flex items-center gap-1 rounded-full bg-white/90 px-2.5 py-1 text-[10px] font-medium text-rose-600 shadow-sm backdrop-blur">

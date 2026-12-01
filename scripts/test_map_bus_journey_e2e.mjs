@@ -24,6 +24,9 @@ try {
     }, { legacy: viewport.width < 640 });
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.stack || error.message));
+    await page.route(/https:\/\/webrd0\d\.is\.autonavi\.com\//, (route) => route.fulfill({
+      contentType: 'image/gif', body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'),
+    }));
     let releasePlaces;
     const placesLoaded = new Promise((resolve) => { releasePlaces = resolve; });
     await page.route('**/data/geo-places.json*', async (route) => {
@@ -31,13 +34,15 @@ try {
       await route.fulfill({ json: [] });
     });
     const linesLoaded = page.waitForResponse((response) => response.url().includes('/data/bus-lines.json'));
+    let failPrimary = viewport.width < 640;
     let failExtra = true;
     let releaseStalled;
     const stalled = new Promise((resolve) => { releaseStalled = resolve; });
     await page.route(/\/data\/bus-lines(?:-[a-z]+)?\.json(?:\?|$)/, (route) => {
-      if (route.request().url().includes('/bus-lines.json')) return route.fulfill({ json: data });
+      if (route.request().url().includes('/bus-lines.json')) return failPrimary
+        ? route.fulfill({ status: 503 }) : route.fulfill({ json: data });
       if (failExtra && viewport.width > 640) return stalled;
-      if (failExtra) return route.fulfill({ status: 503 });
+      if (failExtra) return route.fulfill({ json: { invalidCatalog: true } });
       const id = new URL(route.request().url()).pathname.split('/').at(-1);
       return route.fulfill({ json: { ...data, routes: [{ ...routes[0], id, name: id,
         stops: [point(`${id}起点`, 117, 'board'), point(`${id}终点`, 118, 'alight')],
@@ -59,15 +64,38 @@ try {
     await page.getByRole('button', { name: '点亮巴士线路' }).click();
     const open = page.getByRole('button', { name: '查路线', exact: true });
     await open.waitFor({ state: 'visible', timeout: 5000 });
+    if (viewport.width > 640) {
+      await page.locator('.bus-line-detail[data-bus-line="一号巴士"]').waitFor({ state: 'attached', timeout: 5000 });
+      assert.equal(await page.getByText('正在补充其他巴士线路…', { exact: true }).isVisible(), true,
+        'draw the primary catalog without waiting for the deliberately stalled supplemental feeds');
+    }
     await open.click();
     const panel = page.getByRole('region', { name: '巴士路线查询' });
     const origin = panel.getByRole('combobox', { name: '出发地' });
     const destination = panel.getByRole('combobox', { name: '目的地' });
     const submit = panel.getByRole('button', { name: '查询巴士路线' });
     await linesLoaded;
-    await panel.getByText('正在加载地点与线路…').waitFor({ timeout: 5000 });
     assert.equal(await submit.isDisabled(), true, 'do not disclose a query while the local catalog is still loading');
+    const placesResponse = page.waitForResponse((response) => response.url().includes('/data/geo-places.json'));
     releasePlaces();
+    await placesResponse;
+    if (viewport.width > 640) {
+      await page.getByText('正在加载地点', { exact: true }).waitFor({ state: 'hidden' });
+      assert.equal(await submit.isDisabled(), true, 'the stalled supplemental feeds alone must keep the planner disabled');
+      await origin.fill('测试西侧街区');
+      await destination.fill('东侧客运站');
+      await submit.locator('..').dispatchEvent('submit');
+      assert.equal(await panel.getByText('正在查找最接近的巴士线路…').count(), 0, 'programmatic submit must also respect the catalog gate');
+      assert.equal(requests, 0, 'a pending catalog must not disclose the query');
+    }
+    if (failPrimary) {
+      await panel.getByText('巴士线路暂时无法加载。', { exact: false }).waitFor();
+      assert.equal(await submit.isDisabled(), true, 'a failed primary catalog cannot enable planning');
+      failPrimary = false;
+      await panel.getByRole('button', { name: '重试加载', exact: true }).click();
+      await submit.waitFor();
+      await page.waitForFunction(() => !document.querySelector('button[aria-label="查询巴士路线"]')?.disabled);
+    }
     await panel.getByText(/部分本地地点未加载/).waitFor({ timeout: 18000 });
     releaseStalled();
     await origin.fill('测试西侧街区');

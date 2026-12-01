@@ -38,8 +38,7 @@ export function useBusLines(enabled: boolean) {
     setState((current) => ({ ...current, loading: true, error: null }));
 
     try {
-      // 主源（乔巴士 + 滴滴）与附加源分开：单文件已 3.8MB，合并成一次 parse 会明显卡顿。
-      // 车盈网、智惠大巴各自独立一份；附加源取不到就当没有，不能连带主源一起失败。
+      // A source is only published after decoding and validating its complete body.
       async function readSource(file: string, signal: AbortSignal): Promise<BusLineData> {
         const response = await fetch(getDataUrl(file), { signal });
         if (!response.ok) {
@@ -48,12 +47,19 @@ export function useBusLines(enabled: boolean) {
         }
         return busLineDataSchema.parse(await response.json());
       }
-      // Read each body as it arrives. A stalled supplemental feed must not hold
-      // the already received primary body until the shared deadline aborts it.
-      const files = ['bus-lines.json', 'bus-lines-cx.json', 'bus-lines-cyw.json', 'bus-lines-zhd.json'];
-      const [primary, ...extras] = await withRequestDeadline(controller.signal, 12_000, (signal) =>
-        Promise.allSettled(files.map((file) => readSource(file, signal))),
-      );
+      const [primary, ...extras] = await withRequestDeadline(controller.signal, 12_000, (signal) => {
+        const primary = readSource('bus-lines.json', signal).then((data) => {
+          // Browse the primary routes as soon as they are validated. Keep the
+          // catalog pending for trip planning, and keep existing results on retry.
+          if (!controller.signal.aborted && !dataRef.current) {
+            dataRef.current = data;
+            setState((current) => ({ ...current, data }));
+          }
+          return data;
+        });
+        return Promise.allSettled([primary, ...['bus-lines-cx.json', 'bus-lines-cyw.json', 'bus-lines-zhd.json']
+          .map((file) => readSource(file, signal))]);
+      });
       if (controller.signal.aborted) return;
       if (primary.status === 'rejected') throw primary.reason;
       const available = [primary.value, ...extras.flatMap((entry) => entry.status === 'fulfilled' ? [entry.value] : [])];
@@ -68,10 +74,7 @@ export function useBusLines(enabled: boolean) {
       loadingRef.current = false;
       setState({ data, loading: false, error: null, incomplete });
     } catch (error) {
-      if (controller.signal.aborted) {
-        loadingRef.current = false;
-        return;
-      }
+      if (controller.signal.aborted) return;
       loadingRef.current = false;
       setState((current) => ({
         ...current,

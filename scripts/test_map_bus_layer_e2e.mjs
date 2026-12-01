@@ -57,6 +57,7 @@ try {
 	const detailLines = map.locator("path.bus-line-detail");
 	const detailStops = map.locator("path.bus-line-stop");
 	await page.waitForFunction(() => document.querySelector('.bus-route-line, .bus-line-detail'));
+	await page.getByText('正在补充其他巴士线路…', { exact: true }).waitFor({ state: 'hidden', timeout: 15000 });
 	await page.screenshot({ path: 'tmp/bus-layer-overview.png' });
 	const overviewCount = await detailLines.count();
 	assert((await lines.count()) === 0 && overviewCount > 60, 'the Guangzhou filter must bypass the overview line budget');
