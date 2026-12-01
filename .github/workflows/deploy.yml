@@ -80,6 +80,7 @@ jobs:
           npm run test:ai-preparation-reuse
           npm run test:ai-chat-storage-roundtrip
           npm run test:destination-aliases
+          npm run test:bus-journey
           python scripts/test_geo_schema_guard.py
 
       - name: Build
@@ -98,6 +99,7 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           node scripts/test_tour_list_ux_e2e.mjs
+          npm run test:map-bus-journey
           npm run test:ai-mobile-recovery-e2e
           npm run test:ai-mobile-capsule-e2e
           npm run test:ai-failure-reason-e2e

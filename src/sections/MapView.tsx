@@ -9,6 +9,9 @@ import { useBusLines } from '@/hooks/use-bus-lines';
 import { useUserCity } from '@/hooks/use-user-city';
 import { useTourDetail } from '@/hooks/use-tour-detail';
 import { TourDetailModal } from './TourDetailModal';
+import { BusJourneyPanel } from './BusJourneyPanel';
+import { buildBusPlaces } from '@/lib/bus-journey-places';
+import type { BusJourney } from '@/lib/bus-journey';
 import { MAP_TILE_PROVIDERS, wgs84ToGcj02, type MapTileProvider } from '@/lib/map-tile-pool';
 import { busPointForProvider, wgs84PointForProvider } from '@/lib/bus-route-geometry';
 import { busLineOpacity, busLineWeight, busMapLevel, busThroughPaneOpacity, hasVisibleBusStop, matchesBusCities, isBusMapPoint, limitBusMapRoutes, limitBusMapStops, type BusScreenSegment } from '@/lib/bus-map-layer';
@@ -674,7 +677,17 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   const [busLayerEnabled, setBusLayerEnabled] = useState(false);
   const [selectedBusRoute, setSelectedBusRoute] = useState<BusRoute | null>(null);
   const { data: busData, loading: busLoading, error: busError, retry: retryBusRoutes } = useBusRoutes(busLayerEnabled);
-  const { data: busLineData, loading: busLinesLoading, error: busLinesError, retry: retryBusLines } = useBusLines(busLayerEnabled);
+  const { data: busLineData, loading: busLinesLoading, error: busLinesError, incomplete: busLinesIncomplete, retry: retryBusLines } = useBusLines(busLayerEnabled);
+  const [journeyOpen, setJourneyOpen] = useState(false);
+  const [journeyPreview, setJourneyPreview] = useState<BusJourney | null>(null);
+  const journeyTrigger = useRef<HTMLButtonElement>(null);
+  const busPlaces = useMemo(() => journeyOpen ? buildBusPlaces(busLineData?.routes ?? [], busData, places) : [], [journeyOpen, busLineData, busData, places]);
+
+  function closeJourney() {
+    setJourneyOpen(false);
+    setJourneyPreview(null);
+    requestAnimationFrame(() => journeyTrigger.current?.focus());
+  }
 
   // ---- 出发地筛选：默认勾选 IP 定位到的城市，拿不到就退回"全部" ----
   // override = null 表示"跟随默认"；用户勾选后写值，避免在 effect 里同步 setState。
@@ -797,15 +810,19 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && expanded) onExpandedChange(false);
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (journeyOpen) closeJourney();
+      else if (expanded) onExpandedChange(false);
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [expanded, onExpandedChange]);
+  }, [expanded, journeyOpen, onExpandedChange]);
 
   useEffect(() => {
     if (!mapElementRef.current) return;
-    const map = L.map(mapElementRef.current, { maxZoom: MAP_MAX_ZOOM, zoomControl: true, scrollWheelZoom: true, attributionControl: true });
+    // The embedded/dialog switch recreates Leaflet. Do not leave an animated zoom
+    // callback running against the old map pane after it has been removed.
+    const map = L.map(mapElementRef.current, { maxZoom: MAP_MAX_ZOOM, zoomControl: true, zoomAnimation: false, scrollWheelZoom: true, attributionControl: true });
     map.setView(DEFAULT_CENTER, DEFAULT_ZOOM);
     mapRef.current = map;
     // 缩放层级决定站点巴士的地图表现：低倍只给汇总，近了才逐条画线、再近了才画站点。
@@ -970,7 +987,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   // 站点巴士：城市概览、视野内线路、近处站点、单条线路聚焦。
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !busLayerEnabled || !busData) return;
+    if (!map || !busLayerEnabled || !busData || journeyPreview) return;
     const provider = MAP_TILE_PROVIDERS[Math.min(providerIndex, MAP_TILE_PROVIDERS.length - 1)];
     const layer = L.layerGroup().addTo(map);
 
@@ -1134,7 +1151,37 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       layer.remove();
     };
     // 选中站点也要重画：只保留经过该站的线路。
-  }, [busData, busLayerEnabled, expanded, focusedBusLine, hasCityFilter, providerIndex, visibleBusLines, selectedStop, stopAssociations]);
+  }, [busData, busLayerEnabled, expanded, focusedBusLine, hasCityFilter, journeyPreview, providerIndex, visibleBusLines, selectedStop, stopAssociations]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !busLayerEnabled || !journeyPreview) return;
+    const provider = MAP_TILE_PROVIDERS[Math.min(providerIndex, MAP_TILE_PROVIDERS.length - 1)];
+    const layer = L.layerGroup().addTo(map);
+    const bounds = L.latLngBounds([]);
+    let previousArrival: L.LatLngTuple | undefined;
+    journeyPreview.legs.forEach((leg, index) => {
+      const board = wgs84PointForProvider(leg.board, provider);
+      const alight = wgs84PointForProvider(leg.alight, provider);
+      const color = index === 0 ? '#0369a1' : '#6d28d9';
+      bounds.extend(board).extend(alight);
+      if (previousArrival && journeyPreview.transferMeters > 1) {
+        L.polyline([previousArrival, board], { className: 'bus-journey-connection', color: '#92400e', dashArray: '5 7', weight: 3 }).addTo(layer);
+      }
+      L.polyline([board, alight], { className: 'bus-journey-leg', color, weight: 5 }).addTo(layer);
+      for (const [point, label] of [[board, `上车 · ${leg.board.name}`], [alight, `下车 · ${leg.alight.name}`]] as const) {
+        const tooltip = document.createElement('span');
+        tooltip.textContent = label;
+        L.circleMarker(point, { radius: 6, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1 }).bindTooltip(tooltip).addTo(layer);
+      }
+      previousArrival = alight;
+    });
+    const frame = requestAnimationFrame(() => {
+      map.invalidateSize();
+      map.fitBounds(bounds, { paddingTopLeft: [32, 95], paddingBottomRight: [32, 24], maxZoom: 13, animate: false });
+    });
+    return () => { cancelAnimationFrame(frame); layer.remove(); };
+  }, [busLayerEnabled, expanded, journeyOpen, journeyPreview, providerIndex]);
 
   // 打开巴士图层时把视野对准全部线路。展开弹窗时容器尺寸会变，fitBounds 必须等
   // 布局稳定后再来一次，否则会停在比数据范围大一倍的低缩放上。
@@ -1142,7 +1189,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     const map = mapRef.current;
     if (!map || !busLayerEnabled || !busData) return;
     // 选中线路时视野交给下面那个"收到单条线路"的 effect，避免两个 fit 互相打架。
-    if (selectedBusRoute || selectedStop || selectedBusLine) return;
+    if (selectedBusRoute || selectedStop || selectedBusLine || journeyPreview) return;
 
     const provider = MAP_TILE_PROVIDERS[Math.min(providerIndex, MAP_TILE_PROVIDERS.length - 1)];
     const bounds = L.latLngBounds([
@@ -1165,7 +1212,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     return () => {
       observer?.disconnect();
     };
-  }, [busData, busLayerEnabled, expanded, providerIndex, selectedBusLine, selectedBusRoute, selectedStop]);
+  }, [busData, busLayerEnabled, expanded, journeyPreview, providerIndex, selectedBusLine, selectedBusRoute, selectedStop]);
 
   // 选中线路后把视野收到这条线：整个省的范围（湛江↔汕头约 6.5 度）在 1126px 宽里
   // 最多只能到 z7，海岸线是粗的；近看才能分清雷州半岛和北部湾，也才看得清上下车点。
@@ -1226,6 +1273,8 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       setSelectedStop(null);
       setSelectedBusLine(null);
       setSelectedBusRoute(null);
+      setJourneyOpen(false);
+      setJourneyPreview(null);
     } else {
       setSelectedPlace(null);
       setClusterPlaces([]);
@@ -1239,7 +1288,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   };
 
   const mapSurface = (
-    <div className={`relative overflow-hidden rounded-[22px] bg-[#f4f0e8] ${expanded ? 'h-full min-h-[280px]' : embedded ? 'h-[250px] sm:h-[280px]' : 'h-[280px] sm:h-[320px]'}`}>
+    <div className={`relative overflow-hidden rounded-[22px] bg-[#f4f0e8] ${expanded ? (journeyOpen ? 'h-full' : 'h-full min-h-[280px]') : embedded ? 'h-[250px] sm:h-[280px]' : 'h-[280px] sm:h-[320px]'}`}>
       <div ref={mapElementRef} className="h-full w-full" aria-label="旅行目的地地图" />
       <div className="absolute left-3 top-3 z-[1000] rounded-full border border-white/80 bg-white/90 px-3 py-1.5 text-xs font-medium text-stone-700 shadow-sm backdrop-blur">
         滚轮缩放 · 放大后显示更细地点
@@ -1270,9 +1319,18 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
             {busLayerEnabled ? `站点巴士${busData ? ` · ${busData.routes.length} 条线路` : ''}` : '点亮巴士线路'}
           </button>
         </div>
+        {busLayerEnabled && <button type="button" ref={journeyTrigger} aria-expanded={journeyOpen} onClick={() => {
+          if (journeyOpen) { closeJourney(); return; }
+          setSelectedPlace(null); setClusterPlaces([]); setSelectedBusRoute(null); setSelectedBusLine(null); setSelectedStop(null);
+          setJourneyOpen(true);
+          if (!expanded) openExpandedMap();
+        }} className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-sky-200 bg-white px-3 text-xs font-semibold text-sky-800 shadow-sm hover:bg-sky-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-600">
+          <Bus aria-hidden="true" className="h-3.5 w-3.5" /> 查路线
+        </button>}
         {busLayerEnabled && (
           <span className="rounded-full bg-white/85 px-2.5 py-1 text-[10px] leading-4 text-stone-500 shadow-sm backdrop-blur">
-            {focusedBusLine ? '已聚焦单条线路 · 关闭详情返回'
+            {journeyPreview ? '实线为巴士段 · 虚线为自行衔接 · 非行车轨迹'
+              : focusedBusLine ? '已聚焦单条线路 · 关闭详情返回'
               : mapZoom < 11 ? '附近线路 · 点线看详情，继续放大看站点'
               : hasCityFilter ? '附近有站的线路更醒目 · 线越粗，班次越多'
               : '附近有站的线路更醒目 · 全部线路可在右侧查看'}
@@ -1424,7 +1482,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
         hasMore={selectedPlaceHasMore}
         expanded={expanded}
       />
-      {busLayerEnabled && busData && (expanded || selectedBusRoute) && (
+      {busLayerEnabled && !journeyOpen && busData && (expanded || selectedBusRoute) && (
         <BusRoutePanel
           origins={filteredBusOrigins}
           routes={filteredBusRoutes}
@@ -1472,9 +1530,19 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
             <h2 id="map-dialog-title" className="mt-0.5 text-lg font-semibold text-stone-950">点地点，直接看对应旅行团</h2>
             {providerIndex < MAP_TILE_PROVIDERS.length && <p className="mt-0.5 text-xs text-stone-400">底图：{MAP_TILE_PROVIDERS[providerIndex].label}</p>}
           </div>
-          <button type="button" onClick={() => onExpandedChange(false)} aria-label="关闭地图" className="flex h-9 w-9 items-center justify-center rounded-full text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900"><X className="h-5 w-5" /></button>
+          <button type="button" onClick={() => { setJourneyOpen(false); setJourneyPreview(null); onExpandedChange(false); }} aria-label="关闭地图" className="flex h-9 w-9 items-center justify-center rounded-full text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900"><X className="h-5 w-5" /></button>
         </div>
-        <div className="relative min-h-0 flex-1 p-2 sm:p-3">{mapSurface}</div>
+        <div className={journeyOpen ? 'grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_minmax(0,185px)] sm:grid-cols-[minmax(0,1fr)_minmax(290px,35%)] sm:grid-rows-1' : 'relative min-h-0 flex-1'}>
+          {journeyOpen && <div className="relative min-h-0 overflow-hidden border-b border-sky-100 sm:order-2 sm:border-b-0 sm:border-l">
+            <BusJourneyPanel lines={busLineData?.routes ?? []} ready={Boolean(busLineData)} loadingCatalog={placesLoading || busLoading || busLinesLoading || (!busData && !busError)}
+              loadError={Boolean(busLinesError)} retry={retryBusLines} places={busPlaces} catalogIncomplete={Boolean(placesError || busError || busLinesIncomplete || busLinesError)}
+              retryCatalog={() => { if (placesError) void fetchTours(); if (busError) retryBusRoutes(); if (busLinesIncomplete || busLinesError) retryBusLines(); }}
+              selected={journeyPreview} onPreview={(journey) => {
+                setSelectedPlace(null); setClusterPlaces([]); setSelectedBusRoute(null); setSelectedBusLine(null); setSelectedStop(null); setJourneyPreview(journey);
+              }} onClose={closeJourney} />
+          </div>}
+          <div className={`relative min-h-0 min-w-0 overflow-hidden p-2 sm:p-3 ${journeyOpen ? '' : 'h-full'}`}>{mapSurface}</div>
+        </div>
       </div>
     </div>
   );

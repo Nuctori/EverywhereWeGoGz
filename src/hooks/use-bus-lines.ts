@@ -7,12 +7,14 @@ type BusLinesState = {
   data: BusLineData | null;
   loading: boolean;
   error: string | null;
+  incomplete: boolean;
 };
 
 const initialState: BusLinesState = {
   data: null,
   loading: false,
   error: null,
+  incomplete: false,
 };
 
 /**
@@ -59,8 +61,10 @@ export function useBusLines(enabled: boolean) {
       }
 
       let data = base;
+      let incomplete = false;
       for (const response of [cxResponse, cywResponse, zhdResponse]) {
         if (!response?.ok) {
+          incomplete = true;
           void response?.body?.cancel();
           continue;
         }
@@ -78,14 +82,15 @@ export function useBusLines(enabled: boolean) {
             loadingRef.current = false;
             return;
           }
-          // 附加源结构不对就只用已有数据，不把用户挡在地图外
-          void response.body?.cancel();
+          // Keep the map usable, but tell the planner the local lookup is partial.
+          incomplete = true;
+          if (!response.bodyUsed) void response.body?.cancel();
         }
       }
       if (controller.signal.aborted) return;
       dataRef.current = data;
       loadingRef.current = false;
-      setState({ data, loading: false, error: null });
+      setState({ data, loading: false, error: null, incomplete });
     } catch (error) {
       if (controller.signal.aborted) {
         loadingRef.current = false;
