@@ -70,6 +70,7 @@ jobs:
           node scripts/test_cdn_worker.mjs
           node scripts/test_static_asset_fallback.mjs
           npm run test:source-detail-url
+          npm run test:seo
           npm run test:runtime-tour-schemas
           npm run test:ai-streaming
           npm run test:ai-streaming-progress
@@ -97,6 +98,7 @@ jobs:
 
       - name: Verify user paths against built artifact
         run: |
+          node scripts/verify_seo_pages.mjs
           npx playwright install --with-deps chromium
           node scripts/test_tour_list_ux_e2e.mjs
           npm run test:map-bus-journey

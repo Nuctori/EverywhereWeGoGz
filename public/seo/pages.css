@@ -1,0 +1,17 @@
+.seo-city { margin: 0; background: #f7f6f3; color: #292524; font: 1rem/1.65 system-ui, sans-serif; }
+.seo-wrap { width: min(100% - 2rem, 68rem); margin-inline: auto; }
+.seo-city .seo-wrap { padding-block: 1.5rem 3rem; }
+.seo-intro { padding-block: 1.75rem; }
+.seo-intro h1 { font-size: clamp(1.75rem, 5vw, 2.75rem); font-weight: 700; line-height: 1.25; margin: 0 0 .5rem; }
+.seo-kicker { color: #9a3412; font-weight: 700; margin: 0 0 .35rem; }
+.seo-wrap a { color: #9a3412; text-decoration: underline; text-underline-offset: .2em; }
+.seo-wrap a:focus-visible { outline: 2px solid #9a3412; outline-offset: 4px; }
+.seo-nav { padding-block: 1.25rem; }
+.seo-nav h2 { font-size: 1.125rem; font-weight: 700; }
+.seo-nav ul { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; padding: 0; list-style: none; margin: .5rem 0; }
+.seo-card { background: white; border: 1px solid #e7e5e4; border-radius: 1rem; margin-block: 1rem; padding: clamp(1rem, 3vw, 1.5rem); overflow-wrap: anywhere; }
+.seo-card h3 { line-height: 1.4; margin: 0; }
+.seo-card dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .75rem; margin-block: 1rem .5rem; }
+.seo-card dt { font-size: .875rem; color: #57534e; }
+.seo-card dd { margin: 0; }
+.seo-actions { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; margin: .5rem 0 0; }
