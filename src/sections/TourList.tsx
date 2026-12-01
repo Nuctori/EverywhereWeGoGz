@@ -18,7 +18,7 @@ import { Badge } from '@/components/ui/badge';
 import { Slider } from '@/components/ui/slider';
 import { cn, getDataUrl } from '@/lib/utils';
 import { clearStoredAiChatState, readStoredAiChatState, readStoredAiProgress, subscribeStoredAiProgress } from '@/lib/ai-chat-storage';
-import { toursIndexSchema, toursListSchema, toursPageSchema } from '@/lib/runtime-schemas';
+import { dataMetaSchema, toursIndexSchema, toursListSchema, toursPageSchema } from '@/lib/runtime-schemas';
 import { isDisplayableTour } from '@/lib/tour-filter';
 import { compareRecommended, getEffectiveDepartureDates, getUpcomingDates } from '@/lib/tour-recommendation';
 import { addCalendarDays, todayCalendarDate, toCalendarDate } from '@/lib/calendar-date';
@@ -68,7 +68,7 @@ import { zhCN } from 'date-fns/locale';
 // 数据加载核心 hook：index 负责筛选与全量语料，chunk 负责展示，全量列表仅在分片加载失败时兜底。
 const EMPTY_INDEX: TourIndexEntry[] = [];
 
-function useToursData(urgentIndex: boolean) {
+function useToursData(urgentIndex: boolean, allowEarlyAiPins: boolean) {
   const [tours, setTours] = useState<TourSummary[]>([]);
   const [rawIndexTours, setIndexTours] = useState<TourIndexEntry[]>([]);
   const [indexMayStart, allowBackgroundIndex] = useState(false);
@@ -264,6 +264,19 @@ function useToursData(urgentIndex: boolean) {
     }
   }, [syncLoadingMoreState]);
 
+  const [manifestTotal, setManifestTotal] = useState(0);
+  useEffect(() => {
+    if (!allowEarlyAiPins || initialStatus === 'ready' || manifestTotal > 0) return;
+    const controller = new AbortController();
+    void fetch(getDataUrl('tours-meta.json'), { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) return;
+        const meta = dataMetaSchema.parse(await response.json());
+        if (!controller.signal.aborted) setManifestTotal(meta.listRecords);
+      }).catch(() => { /* The normal page-count validation remains available. */ });
+    return () => controller.abort();
+  }, [allowEarlyAiPins, initialStatus, manifestTotal, indexAttempt]);
+
   // A syntactically valid array can still be a partial CDN response. Wait for
   // the page's declared total before publishing it as the complete directory.
   const validatedIndexStatus = indexStatus !== 'ready' ? indexStatus
@@ -273,6 +286,8 @@ function useToursData(urgentIndex: boolean) {
   return {
     tours,
     indexTours,
+    earlyAiIndex: allowEarlyAiPins && initialStatus !== 'ready' && indexStatus === 'ready' &&
+      manifestTotal > 0 && rawIndexTours.length === manifestTotal ? rawIndexTours : EMPTY_INDEX,
     catalogTours,
     indexStatus: validatedIndexStatus,
     allowBackgroundIndex,
@@ -534,6 +549,7 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
   const {
     tours: localTours,
     indexTours,
+    earlyAiIndex,
     catalogTours,
     indexStatus,
     allowBackgroundIndex,
@@ -548,7 +564,7 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
     totalPageCount,
     hasPageChunks,
     hasPageChunksRef,
-  } = useToursData(urgentIndex);
+  } = useToursData(urgentIndex, hasAiSession && !preferTextSearch);
   const loading = initialStatus === 'loading';
   const initialLoadFailed = initialStatus === 'error';
   const sortTriggerRef = useRef<HTMLButtonElement>(null);
@@ -839,7 +855,17 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
       ),
     [aiRecommendationResult, aiStreamingItems, preferTextSearch],
   );
+  // During cold recovery, use the independently validated index only for AI
+  // pins. Ordinary browsing still waits for the first shard or its fallback.
+  const earlyPinnedTours = useMemo(() => {
+    if (!aiRecommendationByTourId.size || !earlyAiIndex.length) return [];
+    return earlyAiIndex.filter(tour => aiRecommendationByTourId.has(tour.id) && isDisplayableTour(tour))
+      .sort((a, b) => aiRecommendationByTourId.get(a.id)!.rank - aiRecommendationByTourId.get(b.id)!.rank)
+      .map(inflateTourSummaryFromIndexEntry);
+  }, [aiRecommendationByTourId, earlyAiIndex]);
+  const showEarlyAiPins = earlyPinnedTours.length > 0;
   const displayTours = useMemo(() => {
+    if (showEarlyAiPins) return earlyPinnedTours;
     if (resultSourceTours.length === 0) return [];
 
     // 搜索阶段沿用清空前的视图：不按搜索词收窄，也不套用被搜索词带出来的过滤条件。
@@ -975,8 +1001,8 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
     }
 
     if (aiRecommendationByTourId.size > 0) {
-      const pinned: TourCatalogEntry[] = [];
-      const rest: TourCatalogEntry[] = [];
+      const pinned: typeof result = [];
+      const rest: typeof result = [];
 
       for (const tour of result) {
         if (aiRecommendationByTourId.has(tour.id)) {
@@ -1004,12 +1030,14 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
     isAiSearching,
     searchStageFilters,
     dateFilter,
+    earlyPinnedTours,
     effectiveFilters,
     filters.sortBy,
     hasNaturalLanguageQuery,
     resultSourceTours,
     searchContext,
     normalizedSearchQuery,
+    showEarlyAiPins,
     today,
   ]);
   const visibleTourIds = useMemo(
@@ -1029,18 +1057,32 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
     setAiClearVersion((current) => current + 1);
   }, []);
 
+  // AI can return more recommendations than a normal first page. The entire
+  // pinned prefix must be visible before the ordinary pagination takes over.
+  const firstUnpinnedIndex = displayTours.findIndex((tour) => !aiRecommendationByTourId.has(tour.id));
+  const pinnedCount = firstUnpinnedIndex < 0 ? displayTours.length : firstUnpinnedIndex;
+  const displayLimit = Math.max(visibleCount, pinnedCount);
   const visibleDisplayCandidates = useMemo(
-    () => displayTours.slice(0, visibleCount),
-    [displayTours, visibleCount],
+    () => displayTours.slice(0, displayLimit),
+    [displayTours, displayLimit],
   );
   const waterfallTours = useMemo(
-    () =>
-      visibleDisplayCandidates
-        .map((tour) => loadedTourById.get(tour.id))
-        .filter((tour): tour is TourSummary => Boolean(tour)),
-    [loadedTourById, visibleDisplayCandidates],
+    () => visibleDisplayCandidates.flatMap((candidate, index) => {
+      const loaded = loadedTourById.get(candidate.id);
+      if (loaded) return [{ tour: loaded, indexOnly: false }];
+      if (index >= pinnedCount) return [];
+      // A slow or unavailable shard must not make a ranked card disappear.
+      // The index does not reliably distinguish missing difficulty from 'easy'.
+      const summary: TourSummary = {
+        ...candidate,
+        priceUnit: '',
+        leisureLevel: candidate.leisureLevel === 'easy' ? 'unknown' : candidate.leisureLevel,
+      };
+      return [{ tour: summary, indexOnly: true }];
+    }),
+    [loadedTourById, pinnedCount, visibleDisplayCandidates],
   );
-  const hasMoreLoadedResults = visibleCount < displayTours.length;
+  const hasMoreLoadedResults = displayLimit < displayTours.length;
   const unfilteredDisplayableCount = useMemo(
     () => catalogSourceTours.filter((tour) => isDisplayableTour(tour)).length,
     [catalogSourceTours],
@@ -1070,7 +1112,7 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
     catalogTours.length === 0 &&
     !sentinelStalled &&
     loadedPageCount < totalPageCount;
-  const shouldRenderLoadMore = hasMoreLoadedResults || hasMoreRemotePages;
+  const shouldRenderLoadMore = !showEarlyAiPins && (hasMoreLoadedResults || hasMoreRemotePages);
   const isEmptyBrowsing = !isIndexDrivenView && displayTours.length === 0;
   const canCheckMorePages = initialStatus === 'ready' && isEmptyBrowsing && hasMoreRemotePages;
   // 自动跳过少量过期分片；目录很大时，由用户决定是否继续，不能误报为零结果。
@@ -1129,6 +1171,14 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
       void loadMorePages(targetPage);
     }
   }, [deepLinkResolution, deepLinkTarget, deepLinkTour, initialStatus, loadMorePages, selectTour, selectedSummaryTour]);
+  // If a pin was opened from its index summary, upgrade the open detail as
+  // soon as that same tour's list shard arrives. The hook reuses its detail fetch.
+  useEffect(() => {
+    if (!selectedSummaryTour || selectedSummaryTour.priceUnit || detailLoading) return;
+    const loaded = loadedTourById.get(selectedSummaryTour.id);
+    if (loaded) selectTour(loaded);
+  }, [detailLoading, loadedTourById, selectedSummaryTour, selectTour]);
+
   const emptyStateTitle = normalizedSearchQuery && !isAiSearchMode
     ? hasNaturalLanguageQuery
       ? '这句需求没有直接卡死结果'
@@ -1150,7 +1200,7 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
         return;
       }
 
-      if (visibleCount < displayTours.length) {
+      if (hasMoreLoadedResults) {
         const viewVersion = viewVersionRef.current;
         setIsLoadingMore(true);
         loadMoreTimerRef.current = window.setTimeout(() => {
@@ -1160,7 +1210,7 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
             return;
           }
 
-          setVisibleCount((current) => Math.min(current + PAGE_SIZE, displayTours.length));
+          setVisibleCount((current) => Math.min(Math.max(current, displayLimit) + PAGE_SIZE, displayTours.length));
           setIsLoadingMore(false);
           loadMoreTimerRef.current = null;
         }, 300);
@@ -1195,7 +1245,9 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
     },
     [
       catalogTours.length,
+      displayLimit,
       displayTours.length,
+      hasMoreLoadedResults,
       hasPageChunksRef,
       isLoadingMore,
       loadMorePages,
@@ -1203,7 +1255,6 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
       loadedPageCount,
       totalPageCount,
       nextPageRef,
-      visibleCount,
     ],
   );
 
@@ -2001,7 +2052,7 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
         </div>
       )}
 
-      {initialLoadFailed ? (
+      {initialLoadFailed && !showEarlyAiPins ? (
         <div className="surface-panel rounded-[28px] border border-stone-200/80 bg-white/90 px-5 py-16 text-center">
           <div role="alert">
             <h3 className="mb-2 text-lg font-semibold text-stone-700">暂时无法加载旅行线路</h3>
@@ -2009,12 +2060,12 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
           </div>
           <Button className="mt-6 h-11 rounded-xl" onClick={retryInitialLoad}>重试加载线路</Button>
         </div>
-      ) : loading ? (
+      ) : loading && !showEarlyAiPins ? (
         <div role="status" className="py-20 text-center">
           <div className="mx-auto mb-4 h-12 w-12 animate-spin rounded-full border-b-2 border-stone-700" />
           <p className="text-stone-500">加载旅行数据中...</p>
         </div>
-      ) : directoryUnavailable || needsCompleteResults ? (
+      ) : !showEarlyAiPins && (directoryUnavailable || needsCompleteResults) ? (
         <div className="surface-panel rounded-[28px] px-5 py-12 text-center text-sm text-stone-600">
           {directoryUnavailable ? <>
             <p role="alert">暂时无法加载完整目录，搜索和筛选条件已保留。</p>
@@ -2047,13 +2098,14 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
       ) : (
         <>
           <div className="grid grid-cols-1 gap-4 sm:gap-5 md:grid-cols-2 lg:grid-cols-3">
-            {waterfallTours.map((tour) => {
+            {waterfallTours.map(({ tour, indexOnly }) => {
               const recommendation = aiRecommendationByTourId.get(tour.id);
 
               return (
                 <TourCard
                   key={tour.id}
                   tour={tour}
+                  indexOnly={indexOnly}
                   onClick={() => handleCardClick(tour)}
                   recommendationReason={recommendation?.reason}
                   recommendationPending={Boolean(recommendation && aiStreamingItems.length && aiPreviewKind !== 'candidates' && !recommendation.reason)}
@@ -2083,7 +2135,13 @@ export function TourList({ searchQuery, aiSearchRequest, preferTextSearch, onAiM
             </div>
           )}
 
-          {!shouldRenderLoadMore && waterfallTours.length > INITIAL_LOAD_COUNT && (
+          {showEarlyAiPins && initialLoadFailed && (
+            <div className="py-8 text-center text-sm text-stone-500">
+              <p role="status">已显示 AI 推荐，其他线路暂时无法加载。</p>
+              <Button className="mt-4" onClick={retryInitialLoad}>重试加载线路</Button>
+            </div>
+          )}
+          {!showEarlyAiPins && !shouldRenderLoadMore && waterfallTours.length > INITIAL_LOAD_COUNT && (
             <div className="py-8 text-center text-sm text-stone-400">
               {sentinelStalled
                 ? `已加载 ${waterfallTours.length.toLocaleString()} 条，暂时无法继续加载`

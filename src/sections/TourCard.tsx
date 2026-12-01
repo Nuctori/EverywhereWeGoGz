@@ -36,6 +36,7 @@ import {
 
 interface TourCardProps {
   tour: Tour;
+  indexOnly?: boolean;
   onClick: () => void;
   recommendationReason?: string;
   recommendationPending?: boolean;
@@ -56,6 +57,7 @@ const FACT_ICONS = {
 
 export const TourCard = memo(function TourCard({
   tour,
+  indexOnly = false,
   onClick,
   recommendationReason,
   recommendationPending = false,
@@ -257,15 +259,17 @@ export const TourCard = memo(function TourCard({
             </p>
             <div className="mt-1 flex flex-wrap items-baseline gap-1.5">
               <span className="text-2xl font-semibold tracking-tight text-stone-950">¥{tour.price.toLocaleString()}</span>
-              <span className="text-[11px] text-stone-500">/ 人起</span>
+              {!indexOnly && <span className="text-[11px] text-stone-500">/ 人起</span>}
               {tour.originalPrice && tour.originalPrice > tour.price && (
                 <span className="text-sm text-stone-400 line-through">¥{tour.originalPrice.toLocaleString()}</span>
               )}
             </div>
-            <p className="mt-0.5 truncate text-[11px] text-stone-400" title={tour.singleSupplementNote || undefined}>
-              {getPriceBasisLabel(tour)}
-              {singleSupplement ? ` · ${singleSupplement}` : ''}
-            </p>
+            {!indexOnly && (
+              <p className="mt-0.5 truncate text-[11px] text-stone-400" title={tour.singleSupplementNote || undefined}>
+                {getPriceBasisLabel(tour)}
+                {singleSupplement ? ` · ${singleSupplement}` : ''}
+              </p>
+            )}
           </div>
           <Button
             size="sm"

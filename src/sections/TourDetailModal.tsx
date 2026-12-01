@@ -259,7 +259,7 @@ export function TourDetailModal({
             <div className="flex items-baseline gap-1">
               <span className="text-stone-500 font-medium">¥</span>
               <span className="text-2xl sm:text-3xl font-semibold text-stone-900">{tour.price.toLocaleString()}</span>
-              <span className="text-sm text-stone-500">/{tour.priceUnit}起</span>
+              {tour.priceUnit && <span className="text-sm text-stone-500">/{tour.priceUnit}起</span>}
             </div>
           </div>
           {tour.discountRate && (

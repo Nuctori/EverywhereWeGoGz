@@ -297,6 +297,78 @@ test('城市页的片段式链接正常打开站内详情', async t => {
   assert.deepEqual(errors, []);
 });
 
+for (const [blockedPage, mode] of [[1, 'delay'], [1, 'fail'], [0, 'delay'], [0, 'fail']]) test(`25 条带理由的 AI 推荐全部置顶（第 ${blockedPage} 片 ${mode}）`, async t => {
+  const shardFails = mode === 'fail';
+  const buildPage = stalePageFixture(root);
+  const pages = [0, 1].map(n => buildPage(n, 2, true));
+  for (const shard of pages) {
+    for (const tour of shard.items) tour.title = `测试旅行线路 ${tour.id}`;
+  }
+  assert.equal(pages[1].items.length, 24, 'fixture needs 24 recommendations outside the first shard');
+  const firstPin = pages[blockedPage].items[0];
+  firstPin.leisureLevel = 'hard';
+  const index = pages.flatMap(shard => shard.items.map(({ leisureLevel, ...tour }) => ({
+    ...tour, page: shard.meta.page,
+    ...(tour.id === firstPin.id ? { leisureLevel } : {}),
+  })));
+  const picks = [firstPin, pages[1 - blockedPage].items[0], ...pages[1].items.slice(1)];
+  index.find(tour => tour.id === pages[0].items[1].id).bookingUrl = 'https://example.test/tickets/not-a-tour';
+  const reasons = picks.map((_, i) => `测试推荐理由 ${String(i + 1).padStart(2, '0')}`);
+  let release;
+  const delayed = new Promise(resolve => { release = () => resolve(pages[blockedPage]); });
+  t.after(release);
+  const isTargetShard = pathname => pathname.endsWith(`/tours-page-${blockedPage}.json`);
+  const { page, list, errors } = await fixture(t, 390, pathname => shardFails && (isTargetShard(pathname) || pathname.endsWith('/tours-list.json')), pathname => {
+    if (pathname.endsWith('/tours-index.json')) return index;
+    if (pathname.endsWith('/tours-meta.json')) return { listRecords: index.length };
+    if (isTargetShard(pathname)) return delayed;
+    if (pathname.endsWith('/tours-page-0.json')) return pages[0];
+    if (pathname.endsWith('/tours-page-1.json')) return pages[1];
+    if (pathname.endsWith(`/tour-details/${picks[0].id}.json`)) return { importantNotes: ['详情分片已加载'] };
+    return null;
+  }, {
+    catalogVersion: fixtureVersion,
+    input: '帮我挑旅行线路',
+    result: {
+      conversationId: 'ux-ai-pins', summary: '', generatedAt: new Date().toISOString(), source: 'ai-api',
+      items: picks.map(({ id }, i) => ({
+        tourId: id, score: 99 - i, reason: reasons[i], matchedSignals: [],
+        recommendationTier: i < 15 ? 'ai-detailed' : 'ai-brief',
+      })).concat([
+        { tourId: 'ux_missing', score: 100, reason: '不得展示的缺失推荐', matchedSignals: [] },
+        { tourId: pages[0].items[1].id, score: 100, reason: '不得展示的门票推荐', matchedSignals: [] },
+      ]),
+    },
+  });
+  const cards = list.locator('.tour-card');
+  const titles = picks.map(tour => tour.title);
+  const readPins = () => cards.evaluateAll((nodes, count) => nodes.slice(0, count).map(card => ({
+    title: card.querySelector('h3')?.textContent?.trim(),
+    reason: card.textContent.match(/测试推荐理由 \d+/)?.[0],
+  })), picks.length);
+  const expected = titles.map((title, i) => ({ title, reason: reasons[i] }));
+  await expect(list.getByText(/AI 已置顶 \d+ 条建议/)).toBeVisible({ timeout: 20000 });
+  await expect.poll(readPins, { message: '所有有效推荐都应在分片到达前按顺序渲染' }).toEqual(expected);
+  await expect(cards.getByText('不得展示的', { exact: false })).toHaveCount(0);
+  await cards.first().getByRole('button', { name: titles[0], exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: titles[0], exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText('详情分片已加载')).toBeVisible();
+  await expect(dialog.getByText('高强度/有挑战性，适合有户外经验者')).toBeVisible();
+  await expect(dialog.getByText('/人起', { exact: true })).toHaveCount(0);
+  const fullPriceBasis = cards.first().getByText(/按双人入住折算/);
+  await expect(fullPriceBasis).toHaveCount(0);
+  await expect(cards.first().getByText('/ 人起', { exact: true })).toHaveCount(0);
+  if (!shardFails) {
+    release();
+    await expect(dialog.getByText('/人起', { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(fullPriceBasis).toBeVisible();
+  }
+  await expect.poll(readPins).toEqual(expected);
+  assert.deepEqual(errors, []);
+});
+
 for (const version of [fixtureVersion, 'obsolete-release', undefined]) {
   test(`普通搜索独立于已恢复的 AI 推荐（${version ?? '无版本'}）`, async t => {
     const page0 = JSON.parse(fs.readFileSync(path.join(root, 'data/tours-page-0.json'), 'utf8'));
