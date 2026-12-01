@@ -36,6 +36,17 @@ await test('direction, explicit pairs and exact-coordinate endpoints', async () 
   assert.deepEqual(planBusJourneys([line('approximate', [stop('市中心代点', 113, 'board', 'city'), split[3]])], from, to), []);
 });
 
+await test('overlapping search radii cannot turn a backward trip into a match', async () => {
+  const { planBusJourneys } = await load(plannerUrl);
+  const near = { ...to, lng: 113.1 };
+  const reverse = line('reverse', [stop('东', 113.1, 'board'), stop('西', 113, 'alight')], [[0, 1]]);
+  assert.deepEqual(planBusJourneys([reverse], from, near), []);
+  assert.equal(planBusJourneys([reverse], near, from).length, 1);
+  const westward = line('westward', [stop('东', 113.1, 'board'), stop('中', 113.05, 'alight')]);
+  const finishWest = line('finish-west', [stop('中', 113.05, 'board'), stop('西', 113, 'alight')]);
+  assert.deepEqual(planBusJourneys([westward, finishWest], from, near), []);
+});
+
 await test('an independently arranged transfer outranks a less close direct route', async () => {
   const { planBusJourneys } = await load(plannerUrl);
   assert.equal(typeof planBusJourneys, 'function', 'the bus journey planner must be available');
@@ -58,9 +69,9 @@ await test('an independently arranged transfer outranks a less close direct rout
 
 await test('a nearer but ineligible boarding stop cannot hide a valid transfer', async () => {
   const { planBusJourneys } = await load(plannerUrl);
-  const branch = line('branch', [stop('近站', 113, 'board'), stop('另一站', 113.235, 'board'), stop('换乘', 113.45, 'alight')]);
-  const onward = line('onward', [stop('换乘', 113.45, 'board'), stop('终点', 113.195, 'alight')]);
-  assert.equal(planBusJourneys([branch, onward], from, { ...to, lng: 113.195 })[0]?.legs[0].board.name, '另一站');
+  const branch = line('branch', [stop('近站', 113, 'board'), stop('另一站', 113.19, 'board'), stop('换乘', 113.45, 'alight')]);
+  const onward = line('onward', [stop('换乘', 113.45, 'board'), stop('终点', 113.22, 'alight')]);
+  assert.equal(planBusJourneys([branch, onward], from, { ...to, lng: 113.22 })[0]?.legs[0].board.name, '另一站');
 });
 
 await test('place suggestions prefer exact match and never auto-accept an ambiguous name', async () => {

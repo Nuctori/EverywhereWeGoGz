@@ -35,14 +35,15 @@ export function busStopWgs84(stop: BusLineStop, line: BusLine): BusGeoPoint | nu
   return { lat, lng };
 }
 
-type Candidate = { leg: BusJourneyLeg; access: number; length: number };
+type Candidate = { leg: BusJourneyLeg; access: number; length: number; progress: number };
 
 function keepNonDominated(byStop: Map<number, Candidate[]>, index: number, next: Candidate) {
   // For a shared connection point, a shorter leg can pass the detour guard
   // even if its stop is farther from the person's origin or destination.
   const prior = byStop.get(index) ?? [];
-  if (prior.some((p) => p.access <= next.access && p.length <= next.length)) return;
-  byStop.set(index, [...prior.filter((p) => p.access < next.access || p.length < next.length), next]);
+  const dominates = (a: Candidate, b: Candidate) => a.access <= b.access && a.length <= b.length && a.progress >= b.progress;
+  if (prior.some((p) => dominates(p, next))) return;
+  byStop.set(index, [...prior.filter((p) => !dominates(next, p)), next]);
 }
 
 function* servicePairs(line: BusLine): Generator<readonly [number, number]> {
@@ -74,7 +75,10 @@ export function planBusJourneys(lines: readonly BusLine[], origin: BusJourneyEnd
       const point = busStopWgs84(stop, line);
       if (!point) return null;
       const access = busDistanceMeters(point, stop.role === 'board' ? origin : destination);
-      return { stop: { ...point, name: stop.name, index }, access };
+      // Compare the station's access to the intended endpoint versus the other
+      // endpoint. Together these margins reject a net backward whole journey.
+      const progress = busDistanceMeters(point, stop.role === 'board' ? destination : origin) - access;
+      return { stop: { ...point, name: stop.name, index }, access, progress };
     });
     const first = new Map<number, Candidate[]>();
     const second = new Map<number, Candidate[]>();
@@ -89,9 +93,9 @@ export function planBusJourneys(lines: readonly BusLine[], origin: BusJourneyEnd
       const leg = { line, board: start.stop, alight: end.stop };
       const length = busDistanceMeters(leg.board, leg.alight);
       if (length < 100) continue;
-      if (canBoard) keepNonDominated(first, j, { leg, access: start.access, length });
-      if (canAlight) keepNonDominated(second, i, { leg, access: end.access, length });
-      if (canBoard && canAlight && start.access + end.access < (direct ? direct.originMeters + direct.destinationMeters : Infinity)) {
+      if (canBoard) keepNonDominated(first, j, { leg, access: start.access, length, progress: start.progress });
+      if (canAlight) keepNonDominated(second, i, { leg, access: end.access, length, progress: end.progress });
+      if (canBoard && canAlight && start.progress + end.progress > 0 && start.access + end.access < (direct ? direct.originMeters + direct.destinationMeters : Infinity)) {
         direct = { id: JSON.stringify([line.id]), legs: [leg], originMeters: start.access, destinationMeters: end.access, transferMeters: 0 };
       }
     }
@@ -122,7 +126,7 @@ export function planBusJourneys(lines: readonly BusLine[], origin: BusJourneyEnd
     for (let x = cell(lat - latRadius); x <= cell(lat + latRadius); x++) {
       for (let y = cell(lng - lngRadius); y <= cell(lng + lngRadius); y++) {
         for (const second of connections.get(keyAt(x, y)) ?? []) {
-          if (first.leg.line.id === second.leg.line.id) continue;
+          if (first.leg.line.id === second.leg.line.id || first.progress + second.progress <= 0) continue;
           const transferMeters = busDistanceMeters(first.leg.alight, second.leg.board);
           if (transferMeters > MAX_CONNECTION_METERS) continue;
           // Exclude obviously circuitous combinations (e.g. out of town and back).
