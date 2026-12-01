@@ -203,7 +203,7 @@ try {
 	}, beforePan);
 
 	await detailLines.locator('xpath=self::*[@d and @d != "M0 0"]').first().dispatchEvent("click");
-	const lineCard = page.locator("div", { hasText: "线路详情" }).last();
+	const lineCard = page.getByRole("region", { name: "线路详情", exact: true });
 	await lineCard.waitFor({ state: "visible", timeout: 5000 });
 	const cardText = await lineCard.innerText();
 	assert(/上车 \d+/.test(cardText), `line card must show pickup/dropoff counts, got ${cardText.slice(0, 80)}`);
@@ -257,7 +257,7 @@ try {
 	assert(lineHits > 0, `searching 永汉 must find lines, got ${lineHits}`);
 	await panelAside.locator("button", { hasText: "永汉" }).last().click();
 	await page.waitForTimeout(1500);
-	const searchedCard = page.locator("div", { hasText: "线路详情" }).last();
+	const searchedCard = page.getByRole("region", { name: "线路详情", exact: true });
 	await searchedCard.waitFor({ state: "visible", timeout: 6000 });
 	assert((await searchedCard.innerText()).includes("永汉"), "the picked line card must name the searched stop");
 	assert((await searchedCard.innerText()).includes("渠道"), "the line card must show which channel sells it");

@@ -570,6 +570,7 @@ export const busLineDataSchema = z.object({
       destinationCity: z.string().optional().default(''),
       departTimes: z.array(z.string()).default([]),
       priceFen: z.coerce.number().nullable().optional().default(null),
+      durationText: z.string().optional(),
       carrier: z.string().optional().default(''),
       // 智惠大巴是聚合平台，每条线路带独立供应商标签；主源线路为空。
       supplier: z.string().optional(),

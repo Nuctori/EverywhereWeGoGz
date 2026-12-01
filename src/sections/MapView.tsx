@@ -10,6 +10,8 @@ import { useUserCity } from '@/hooks/use-user-city';
 import { useTourDetail } from '@/hooks/use-tour-detail';
 import { TourDetailModal } from './TourDetailModal';
 import { BusJourneyPanel } from './BusJourneyPanel';
+import { BusLineDetails } from './BusLineDetails';
+import { busLineIdentity, formatBusFare } from '@/lib/bus-line-details';
 import { buildBusPlaces } from '@/lib/bus-journey-places';
 import type { BusJourney } from '@/lib/bus-journey';
 import { MAP_TILE_PROVIDERS, wgs84ToGcj02, type MapTileProvider } from '@/lib/map-tile-pool';
@@ -357,7 +359,7 @@ function BusRoutePanel({
             <span className="min-w-0">
               <span className="block truncate text-sm font-medium text-stone-800">{line.name}</span>
               <span className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-stone-400">
-                {/* 智惠大巴是聚合平台，线路来自不同客运供应商，要标出来 */}
+                <span className="shrink-0 font-medium text-sky-700">{busLineIdentity(line).channel}</span>
                 {line.supplierLabel ? (
                   <span className="shrink-0 rounded bg-amber-100 px-1 py-0.5 text-[10px] font-medium text-amber-800">
                     {line.supplierLabel}
@@ -1405,9 +1407,9 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
                   {line.departTimes.length > 0 ? `线路发车参考：${line.departTimes.join(' / ')}` : '发车时刻未提供'}
                 </span>
                 <span className="mt-0.5 block truncate text-[10px] text-stone-400">
-                  {line.id.startsWith('qbs-') ? '乔巴士' : '滴滴站点巴士'}
-                  {line.carrier ? ` · ${line.carrier}` : ''}
-                  {line.priceFen ? ` · ¥${Math.round(line.priceFen / 100)}` : ''}
+                  {busLineIdentity(line).channel}
+                  {line.supplierLabel ? ` · 供应商：${line.supplierLabel}` : ''}
+                  {formatBusFare(line.priceFen) ? ` · 参考价 ${formatBusFare(line.priceFen)} 起` : ''}
                 </span>
               </button>
             ))}
@@ -1415,51 +1417,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
           </div>
         </div>
       ) : selectedBusLine && (
-        <div className="absolute bottom-3 left-3 z-[1002] w-[280px] rounded-2xl border border-sky-200 bg-white/95 p-3 shadow-lg backdrop-blur">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-sky-600">线路详情</p>
-              <h4 className="mt-0.5 truncate text-sm font-semibold text-stone-900">{selectedBusLine.name}</h4>
-              <p className="mt-0.5 text-[11px] text-stone-500">
-                {selectedBusLine.departTimes.length > 0 ? `${selectedBusLine.departTimes.length} 班` : '班次未提供'}
-                {selectedBusLine.priceFen ? ` · ¥${Math.round(selectedBusLine.priceFen / 100)}` : ''}
-                {` · 上车 ${selectedBusLine.stops.filter((stop) => stop.role === 'board').length}`}
-                {` / 下车 ${selectedBusLine.stops.filter((stop) => stop.role === 'alight').length}`}
-              </p>
-              <p className="mt-0.5 text-[10px] text-stone-400">
-                渠道：{selectedBusLine.id.startsWith('qbs-') ? '乔巴士' : '滴滴站点巴士'}
-                {selectedBusLine.carrier ? ` · 承运 ${selectedBusLine.carrier}` : ''}
-              </p>
-              {selectedBusLine.originCity && selectedBusLine.destinationCity && (
-                <p className="mt-0.5 text-[10px] text-stone-400">
-                  {selectedBusLine.originCity} → {selectedBusLine.destinationCity}
-                </p>
-              )}
-              {selectedBusLine.departTimes.length > 0 && (
-                <div className="mt-1.5 flex flex-wrap gap-1">
-                  {selectedBusLine.departTimes.slice(0, 8).map((time) => (
-                    <span key={time} className="rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
-                      {time}
-                    </span>
-                  ))}
-                  {selectedBusLine.departTimes.length > 8 && (
-                    <span className="px-1 py-0.5 text-[10px] text-stone-400">
-                      +{selectedBusLine.departTimes.length - 8} 班
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => setSelectedBusLine(null)}
-              aria-label="关闭线路详情"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-stone-500 hover:bg-stone-100 hover:text-stone-900"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
+        <BusLineDetails key={selectedBusLine.id} line={selectedBusLine} onClose={() => setSelectedBusLine(null)} />
       )}
       {tileError && (
         <div className="absolute inset-0 z-[1002] flex items-center justify-center bg-[#f4f0e8]/95 p-6 text-center">
