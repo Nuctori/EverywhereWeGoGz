@@ -63,12 +63,16 @@ function formatDistance(meters: number) {
   return meters < 50 ? '不足 50 米' : meters < 1000 ? `约 ${Math.round(meters / 50) * 50} 米` : `约 ${(meters / 1000).toFixed(1)} 公里`;
 }
 
-export function BusJourneyPanel({ lines, ready, loadError, retry, places, loadingCatalog, catalogIncomplete, retryCatalog, selected, onPreview, onClose }: {
+export function BusJourneyPanel({ lines, ready, loadError, retry, places, loadingCatalog, catalogIncomplete, retryCatalog, initialDestination, selected, onPreview, onClose }: {
   lines: readonly BusLine[]; ready: boolean; loadError: boolean; retry: () => void; places: BusPlace[];
   loadingCatalog: boolean; catalogIncomplete: boolean; retryCatalog: () => void;
-  selected: BusJourney | null; onPreview: (journey: BusJourney | null) => void; onClose: () => void;
+  initialDestination?: BusPlace;
+  selected: BusJourney | null; onPreview: (journey: BusJourney | null, destination?: BusPlace) => void; onClose: () => void;
 }) {
-  const [values, setValues] = useState<Record<End, FieldValue>>({ origin: emptyField, destination: emptyField });
+  const [values, setValues] = useState<Record<End, FieldValue>>(() => ({
+    origin: emptyField,
+    destination: initialDestination ? { text: initialDestination.name, place: initialDestination } : emptyField,
+  }));
   const [active, setActive] = useState<End | null>(null);
   const [choices, setChoices] = useState<{ field: End; places: BusPlace[] } | null>(null);
   const [result, setResult] = useState<{ routes: BusJourney[]; origin: BusPlace; destination: BusPlace } | null>(null);
@@ -173,7 +177,7 @@ export function BusJourneyPanel({ lines, ready, loadError, retry, places, loadin
         {result.routes.map((journey) => <article key={journey.id} data-bus-journey-result className="rounded-xl border border-sky-100 bg-white p-3 shadow-sm">
           <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h3 className="rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-semibold text-sky-900">{journey.legs.length === 1 ? '直达' : '换乘一次'}</h3>
-            <button type="button" aria-pressed={selected?.id === journey.id} onClick={() => onPreview(selected?.id === journey.id ? null : journey)} className={`inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-sky-800 hover:bg-sky-50 ${focusClass}`}>
+            <button type="button" aria-pressed={selected?.id === journey.id} onClick={() => onPreview(selected?.id === journey.id ? null : journey, result.destination)} className={`inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-sky-800 hover:bg-sky-50 ${focusClass}`}>
               <LocateFixed className="h-4 w-4" />{selected?.id === journey.id ? '取消地图显示' : '在地图查看'}
             </button>
           </header>

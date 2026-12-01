@@ -150,19 +150,25 @@ try {
 	assert(await listedRoutes.count() > 0, 'the first page must expose matching routes');
 	const destinationInput = routePanel.locator('input[type="search"]');
 	await destinationInput.fill('江门');
+	await destinationInput.press('Enter');
 	const jiangmenPaths = await detailLines.evaluateAll((paths) => paths.map((path) => path.dataset.busDestination));
-	assert(jiangmenPaths.length > 0 && jiangmenPaths.length < highZoomCount && jiangmenPaths.includes('江门市'), 'typing Jiangmen must narrow the map to matching destinations');
+	assert(jiangmenPaths.length > 0 && jiangmenPaths.length < highZoomCount && jiangmenPaths.includes('江门市'), 'submitting Jiangmen must narrow the map to matching destinations');
 	assert(await listTotal() < listedCount, 'the list must narrow with the map');
 	const yangchunLine = routePanel.locator('[data-bus-line-id="cx-0018C331-7360-4090-9412-CADB84F0D05F"]');
 	await destinationInput.fill('阳春合水汽车客运站');
+	await destinationInput.press('Enter');
 	assert(await yangchunLine.count() === 0, 'an unlinked alight row must not qualify an explicitly segmented line');
 	await destinationInput.fill('阳春春湾汽车客运站');
+	await destinationInput.press('Enter');
 	assert(await yangchunLine.count() === 1, 'a linked arrival must qualify the same line');
 	await destinationInput.fill('龙川县');
+	await destinationInput.press('Enter');
 	assert(await map.locator('.bus-filter-arrival').count() > 0 && await detailLines.count() === 0, 'catalog-only arrivals appear as stations, not inferred bus lines');
 	await destinationInput.fill('三元里');
+	await destinationInput.press('Enter');
 	assert(await detailLines.count() === 0 && await listedRoutes.count() === 0, 'a boarding-only match must not qualify as a destination');
 	await destinationInput.fill('找不到的目的地-xyz');
+	await destinationInput.press('Enter');
 	assert(await detailLines.count() === 0 && await detailStops.count() === 0 && await listedRoutes.count() === 0, 'an unmatched destination must not leave stale lines or stations');
 	await destinationInput.fill('');
 	assert(await detailLines.count() === highZoomCount, 'clearing text must restore the same selected departure-city routes');
@@ -214,6 +220,7 @@ try {
 	assert((await detailStops.count()) > 0, "focused stations must be drawn without waiting for high zoom");
 	const focusedZoom = await readZoom();
 	await destinationInput.fill('找不到的目的地-xyz');
+	await destinationInput.press('Enter');
 	assert(await readZoom() === focusedZoom && await detailLines.count() === 0, 'filtering a focused line must hide it without resetting the map');
 	await destinationInput.fill('');
 
@@ -253,6 +260,7 @@ try {
 	// 用户视角：带着"广州去龙门县永汉"来，搜索框要能直接找到经过永汉的线路。
 	const searchBox = page.locator('aside input[type="search"]').first();
 	await searchBox.fill("永汉");
+	await searchBox.press('Enter');
 	await page.waitForTimeout(900);
 	const searchText = await panelAside.innerText();
 	assert(/具体线路 · \d+ 条/.test(searchText), `searching a county/town must list real lines, got ${searchText.slice(0, 60)}`);
@@ -267,6 +275,7 @@ try {
 
 	// 点一个被多条线路共用的站点：卡片要聚合"这个站有哪些车、几点走"。
 	await searchBox.fill("白云机场T2");
+	await searchBox.press('Enter');
 	await page.waitForTimeout(900);
 	await panelAside.getByRole("button", { name: /白云机场.*看线路/ }).first().click();
 	await page.waitForTimeout(2200);
@@ -284,6 +293,7 @@ try {
 
 	// 稔山市场这类只有滴滴才有的站，必须能搜到、点开、并挂在真实线路上。
 	await searchBox.fill("稔山市场");
+	await searchBox.press('Enter');
 	const stationResult = panelAside.getByRole("button", { name: /稔山市场/ });
 	assert((await stationResult.count()) >= 1, "稔山市场 must be discoverable by exact station name");
 	await stationResult.first().click();

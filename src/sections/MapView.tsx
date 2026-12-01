@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -14,9 +14,9 @@ import { BusLineDetails } from './BusLineDetails';
 import { BusLineResults } from './BusLineResults';
 import { BusNearbyFallback, type BusNearbyPreview } from './BusNearbyFallback';
 import { busLineIdentity, formatBusFare } from '@/lib/bus-line-details';
-import { buildBusPlaces } from '@/lib/bus-journey-places';
+import { buildBusPlaces, type BusPlace } from '@/lib/bus-journey-places';
 import type { BusJourney } from '@/lib/bus-journey';
-import { MAP_TILE_PROVIDERS, wgs84ToGcj02, type MapTileProvider } from '@/lib/map-tile-pool';
+import { gcj02ToWgs84, MAP_TILE_PROVIDERS, wgs84ToGcj02, type MapTileProvider } from '@/lib/map-tile-pool';
 import { busPointForProvider, wgs84PointForProvider } from '@/lib/bus-route-geometry';
 import { busLineOpacity, busLineWeight, busMapLevel, busThroughPaneOpacity, hasVisibleBusStop, matchesBusCities, isBusMapPoint, limitBusMapRoutes, limitBusMapStops, type BusScreenSegment } from '@/lib/bus-map-layer';
 import type { BusLine, BusLineStop, BusOriginCity, BusRoute } from '@/types/bus';
@@ -329,6 +329,9 @@ function BusRoutePanel({
   expanded: boolean;
 }) {
   const trimmedQuery = normalizeBusDestination(query);
+  const [draftQuery, setDraftQuery] = useState(query);
+  const composingQuery = useRef(false);
+  const hasDraft = normalizeBusDestination(draftQuery) !== trimmedQuery;
   // 注意：文件顶部从 lucide-react 引入了 Map 图标，这里不能用 `new Map()`
   // （会解析成图标组件）。城市索引按 cityId 存成普通对象即可。
   const originById = useMemo(() => {
@@ -406,18 +409,39 @@ function BusRoutePanel({
         )}
       </div>
 
-      <div className="shrink-0 px-3 pb-2">
-        <label className="relative block">
-          <span className="sr-only">筛选目的地</span>
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => onQueryChange(event.target.value)}
-            placeholder="筛选目的地 / 下车站，如 江门"
-            className="w-full rounded-full border border-stone-200 bg-white px-3 py-1.5 text-xs text-stone-800 placeholder:text-stone-400 focus:border-sky-300 focus:outline-none"
-          />
-        </label>
-      </div>
+      <form className="shrink-0 px-3 pb-2" role="search" onSubmit={(event) => {
+        event.preventDefault();
+        if (!composingQuery.current && hasDraft) onQueryChange(draftQuery.trim());
+      }}>
+        <div className="flex gap-2">
+          <label className="min-w-0 flex-1">
+            <span className="sr-only">筛选目的地</span>
+            <input
+              type="search"
+              value={draftQuery}
+              onChange={(event) => {
+                const text = event.currentTarget.value;
+                setDraftQuery(text);
+                if (!composingQuery.current && !normalizeBusDestination(text) && query) onQueryChange('');
+              }}
+              onCompositionStart={() => { composingQuery.current = true; }}
+              onCompositionEnd={(event) => {
+                composingQuery.current = false;
+                if (!normalizeBusDestination(event.currentTarget.value) && query) onQueryChange('');
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && (composingQuery.current || event.nativeEvent.isComposing || event.keyCode === 229)) {
+                  event.preventDefault();
+                }
+              }}
+              placeholder="筛选目的地 / 下车站，如 江门"
+              className="w-full rounded-full border border-stone-200 bg-white px-3 py-1.5 text-xs text-stone-800 placeholder:text-stone-400 focus:border-sky-300 focus:outline-none"
+            />
+          </label>
+          <button type="submit" disabled={!hasDraft} className="shrink-0 rounded-full bg-sky-700 px-3 text-xs font-semibold text-white disabled:opacity-50">筛选</button>
+        </div>
+        {hasDraft && <p className="mt-1 text-[11px] text-stone-500">按回车或点筛选{trimmedQuery ? `；当前结果：${query}` : ''}</p>}
+      </form>
 
       {originCities.length > 1 && (
         <div className="shrink-0 px-3 pb-2">
@@ -638,6 +662,9 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   const { data: busLineData, loading: busLinesLoading, error: busLinesError, incomplete: busLinesIncomplete, retry: retryBusLines } = useBusLines(busLayerEnabled);
   const [journeyOpen, setJourneyOpen] = useState(false);
   const [journeyPreview, setJourneyPreview] = useState<BusJourney | null>(null);
+  const [mapDestination, setMapDestination] = useState<BusPlace>();
+  const [showMapDestination, setShowMapDestination] = useState(false);
+  const busHerePopup = useRef<L.Popup | null>(null);
   const journeyTrigger = useRef<HTMLButtonElement>(null);
   const busPlaces = useMemo(() => journeyOpen && !busLinesLoading
     ? buildBusPlaces(busLineData?.routes ?? [], busData, places) : [], [journeyOpen, busLineData, busLinesLoading, busData, places]);
@@ -727,6 +754,23 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     setSelectedStop(null);
     setNearbySelection(null);
   };
+  const openJourney = useCallback((destination?: BusPlace) => {
+    setSelectedPlace(null);
+    setClusterPlaces([]);
+    setSelectedBusRoute(null);
+    setSelectedBusLine(null);
+    setSelectedStop(null);
+    setNearbySelection(null);
+    setJourneyPreview(null);
+    setMapDestination(destination);
+    setBusLayerEnabled(true);
+    setJourneyOpen(true);
+    if (!expanded) {
+      setProviderIndex(0);
+      onExpandedChange(true);
+    }
+  }, [expanded, onExpandedChange]);
+
   const toggleDestination = (city: string) => {
     clearBusBrowseFocus();
     setSelectedDestinations((current) => current.includes(city)
@@ -796,6 +840,11 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (busHerePopup.current?.isOpen()) {
+        busHerePopup.current.close();
+        mapElementRef.current?.focus();
+        return;
+      }
       if (journeyOpen) closeJourney();
       else if (expanded) onExpandedChange(false);
     };
@@ -822,6 +871,44 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       tileLayerRef.current = null;
     };
   }, [expanded]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const provider = MAP_TILE_PROVIDERS[providerIndex];
+    if (!map || !provider || journeyOpen) return;
+    const popup = L.popup({ closeButton: false, maxWidth: 180 });
+    busHerePopup.current = popup;
+    const showBusHere = (point: L.LatLng) => {
+      const { lat, lng } = point.wrap();
+      const [latitude, longitude] = provider.coordinateSystem === 'gcj02' ? gcj02ToWgs84(lat, lng) : [lat, lng];
+      const coordinateLabel = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'rounded-lg bg-sky-700 px-3 py-2 text-sm font-semibold text-white hover:bg-sky-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700';
+      button.textContent = '大巴到这';
+      button.onclick = () => {
+        popup.close();
+        openJourney({ id: `map:${coordinateLabel}`, name: '地图选点', context: coordinateLabel, lat: latitude, lng: longitude, kind: 'place' });
+      };
+      popup.setLatLng(point).setContent(button).openOn(map);
+      button.focus({ preventScroll: true });
+    };
+    const onContextMenu = (event: L.LeafletMouseEvent) => showBusHere(event.latlng);
+    const container = map.getContainer();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.target !== container || (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10'))) return;
+      event.preventDefault();
+      showBusHere(map.getCenter());
+    };
+    map.on('contextmenu', onContextMenu);
+    container.addEventListener('keydown', onKey);
+    return () => {
+      map.off('contextmenu', onContextMenu);
+      container.removeEventListener('keydown', onKey);
+      popup.remove();
+      busHerePopup.current = null;
+    };
+  }, [expanded, journeyOpen, openJourney, providerIndex]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1202,22 +1289,23 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       }
       previousArrival = alight;
     });
-    if (nearbyPreview) {
-      const destination = wgs84PointForProvider(nearbyPreview.destination, provider);
+    const previewDestination = nearbyPreview?.destination ?? (preview && showMapDestination ? mapDestination : undefined);
+    if (previewDestination) {
+      const destination = wgs84PointForProvider(previewDestination, provider);
       bounds.extend(destination);
       if (previousArrival && (preview?.destinationMeters ?? 0) > 1) {
-        L.polyline([previousArrival, destination], { className: 'bus-journey-last-mile', color: '#c2410c', dashArray: '5 7', weight: 3 }).addTo(layer);
+        L.polyline([previousArrival, destination], { className: nearbyPreview ? 'bus-journey-last-mile' : 'bus-journey-map-last-mile', color: '#c2410c', dashArray: '5 7', weight: 3 }).addTo(layer);
       }
       const tooltip = document.createElement('span');
-      tooltip.textContent = `目的地 · ${nearbyPreview.destination.name}`;
-      L.circleMarker(destination, { className: 'bus-nearby-destination', radius: 8, color: '#fff', weight: 2, fillColor: '#c2410c', fillOpacity: 1 }).bindTooltip(tooltip).addTo(layer);
+      tooltip.textContent = `目的地 · ${previewDestination.name}`;
+      L.circleMarker(destination, { className: nearbyPreview ? 'bus-nearby-destination' : 'bus-journey-map-destination', radius: 8, color: '#fff', weight: 2, fillColor: '#c2410c', fillOpacity: 1 }).bindTooltip(tooltip).addTo(layer);
     }
     const frame = requestAnimationFrame(() => {
       map.invalidateSize();
       map.fitBounds(bounds, { paddingTopLeft: [32, 95], paddingBottomRight: [32, 24], maxZoom: 13, animate: false });
     });
     return () => { cancelAnimationFrame(frame); layer.remove(); };
-  }, [busLayerEnabled, expanded, journeyOpen, journeyPreview, nearbyPreview, providerIndex]);
+  }, [busLayerEnabled, expanded, journeyPreview, mapDestination, nearbyPreview, providerIndex, showMapDestination]);
 
   // The arrival catalog is not a timetable. Show its matching stops only when
   // no detailed route is available; do not infer missing bus lines.
@@ -1379,11 +1467,8 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
           </button>
         </div>
         {busLayerEnabled && <button type="button" ref={journeyTrigger} aria-expanded={journeyOpen} onClick={() => {
-          if (journeyOpen) { closeJourney(); return; }
-          setSelectedPlace(null); setClusterPlaces([]); setSelectedBusRoute(null); setSelectedBusLine(null); setSelectedStop(null);
-          setNearbySelection(null);
-          setJourneyOpen(true);
-          if (!expanded) openExpandedMap();
+          if (journeyOpen) closeJourney();
+          else openJourney();
         }} className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-sky-200 bg-white px-3 text-xs font-semibold text-sky-800 shadow-sm hover:bg-sky-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-600">
           <Bus aria-hidden="true" className="h-3.5 w-3.5" /> 查路线
         </button>}
@@ -1571,8 +1656,10 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
             <BusJourneyPanel lines={busLineData?.routes ?? []} ready={Boolean(busLineData)} loadingCatalog={placesLoading || busLoading || busLinesLoading || (!busData && !busError)}
               loadError={Boolean(busLinesError)} retry={retryBusLines} places={busPlaces} catalogIncomplete={Boolean(placesError || busError || busLinesIncomplete || busLinesError)}
               retryCatalog={() => { if (placesError) void fetchTours(); if (busError) retryBusRoutes(); if (busLinesIncomplete || busLinesError) retryBusLines(); }}
-              selected={journeyPreview} onPreview={(journey) => {
-                setSelectedPlace(null); setClusterPlaces([]); setSelectedBusRoute(null); setSelectedBusLine(null); setSelectedStop(null); setJourneyPreview(journey);
+              initialDestination={mapDestination} selected={journeyPreview} onPreview={(journey, destination) => {
+                setSelectedPlace(null); setClusterPlaces([]); setSelectedBusRoute(null); setSelectedBusLine(null); setSelectedStop(null);
+                setShowMapDestination(Boolean(mapDestination && destination === mapDestination));
+                setJourneyPreview(journey);
               }} onClose={closeJourney} />
           </div>}
           <div className={`relative min-h-0 min-w-0 overflow-hidden p-2 sm:p-3 ${journeyOpen ? '' : 'h-full'}`}>{mapSurface}</div>
