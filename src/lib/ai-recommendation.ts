@@ -25,6 +25,8 @@ import { DESTINATION_ALIASES, isBlockedDestinationAliasMatch } from '@/lib/desti
 import { todayCalendarDate } from '@/lib/calendar-date';
 import { storedAiProviderConfigSchema } from '@/lib/runtime-schemas';
 import { sortBy } from '@/lib/compose';
+import { mergeSignals, retry } from '@/lib/compose-effects';
+import type { RetryPlan } from '@/lib/compose-effects';
 
 // 常量区统一描述推荐链路的容量、超时和缓存策略，避免各阶段各自硬编码。
 const AI_CONFIG_STORAGE_KEY = 'travel-ai-provider-config';
@@ -7966,7 +7968,8 @@ async function consumeWithFetchTimeout<T>(
 }
 
 export const __aiRecommendationTestHooks = {
-  mergeAbortSignals,
+  mergeAbortSignals: mergeSignals,
+  createProviderRetryPlan,
   enforceLowPricePreference,
   getPricePercentile,
   auditAiRecommendationsStrict,
@@ -8767,41 +8770,6 @@ function normalizeMessagesForProvider(messages: ReturnType<typeof buildAiMessage
 // （4-8s）并留出抖动余量；超时按失败处理，直接降到 fallback 继续往下走。
 const AI_CLASSIFIER_TIMEOUT_MS = 4000;
 
-/**
- * 把多个 AbortSignal 并联成一个：任一方 abort，合成的 signal 立即 abort，
- * 并把原因透传下去。用于"竞速控制器 / 超时计时器"与"用户取消"同时生效的场景——
- * 早先的写法是直接覆盖 signal，用户点取消后底层 fetch 收不到信号，
- * 请求会白跑到超时，手机上因此叠加出多个 35s 的在途请求。
- *
- * 只有一个信号时直接返回它，不额外造对象（无监听泄漏、无额外开销）。
- */
-function mergeAbortSignals(
-  ...signals: Array<AbortSignal | undefined | null>
-): AbortSignal | undefined {
-  const active = signals.filter((signal): signal is AbortSignal => Boolean(signal));
-  if (active.length === 0) return undefined;
-  if (active.length === 1) return active[0];
-  if (active.some((signal) => signal.aborted)) {
-    return AbortSignal.abort(active.find((signal) => signal.aborted)?.reason);
-  }
-  // AbortSignal.any 在目标环境缺失时退回手写实现（Safari 17.4 之前没有）。
-  if (typeof AbortSignal.any === 'function') return AbortSignal.any(active);
-
-  const controller = new AbortController();
-  const abort = (event: Event) => {
-    const source = event.target as AbortSignal | null;
-    controller.abort(source?.reason);
-  };
-  for (const signal of active) {
-    signal.addEventListener('abort', abort, { once: true });
-  }
-  // 合成 signal 被 abort 后撤掉监听，避免长时间存活的用户信号累积监听器。
-  controller.signal.addEventListener('abort', () => {
-    for (const signal of active) signal.removeEventListener('abort', abort);
-  }, { once: true });
-  return controller.signal;
-}
-
 // 自建代理端点（Worker 反代）：前端唯一的默认入口，也是唯一一条自己有
 // 上游预算（25s）的链路。判定只锚定端点，不按模型名（AGENTS.md）。
 function isSelfHostedAiProxy(config: AiProviderConfig) {
@@ -8961,6 +8929,98 @@ function isPaidFallbackProvider(config: AiProviderConfig) {
   return config.baseUrl.toLowerCase().includes('api.deepseek.com');
 }
 
+/* ------------------------------------------------------------------ *
+ * 供应商重试策略：以数据描述「失败后怎么办」，交给 retry 组合子执行
+ * ------------------------------------------------------------------ */
+
+interface ProviderAttemptError extends Error {
+  /** HTTP 状态码；网络层失败没有状态码。 */
+  status?: number;
+  /** 429 的 Retry-After（毫秒）。 */
+  retryAfterMs?: number | null;
+  /** false = 响应已到、解析/质量失败，同参重试是确定性复现。 */
+  retryable?: boolean;
+}
+
+interface ProviderRetryState {
+  maxTokens: number | undefined;
+  escalations: number;
+}
+
+// tokens_seen（正文吃满输出预算）重试时升压：同参重试对这类失败是确定性复现，
+// 只有抬预算才有恢复机会。地板×2 起，封顶 32k。
+function escalateTokenBudget(maxTokens: number | undefined): number {
+  return Math.min(
+    Math.max(maxTokens ?? 2048, AI_THINKING_MIN_MAX_TOKENS) * 2,
+    AI_THINKING_MAX_TOKENS_CEILING,
+  );
+}
+
+function tagProviderError(error: unknown, meta: Partial<ProviderAttemptError>): Error {
+  if (error instanceof Error) return Object.assign(error, meta);
+  return Object.assign(new Error(String(error ?? 'AI API failed')), meta);
+}
+
+/**
+ * 供应商级重试策略。语义与迁移前的 shouldRetry 手写循环逐条一致：
+ * - 429：优先按网关 Retry-After 等（超过耐心上限就换端点），否则 4s 限频退避；
+ * - 5xx：只重试一次——网关自身故障，同参重试是确定性复现；
+ * - tokens_seen：升压 max_tokens 再试，最多两次（仅流式）；
+ * - timeout / 解析错 / 其它 4xx：立即停止；
+ * - 网络瞬断：450ms 快重试。
+ */
+function createProviderRetryPlan(params: {
+  config: AiProviderConfig;
+  streaming: boolean;
+  maxTokens: number | undefined;
+  signal?: AbortSignal;
+}): RetryPlan<ProviderRetryState> {
+  const { config, streaming } = params;
+  return {
+    attempts: 3,
+    initial: { maxTokens: params.maxTokens, escalations: 0 },
+    ...(params.signal ? { signal: params.signal } : {}),
+    decide: (attempt, error, state) => {
+      const meta = error as ProviderAttemptError;
+      const message = normalizeAiProviderError(error, config).message;
+      // tokens_seen 来自"响应已到、正文吃满预算"，必须先于 retryable:false 判定。
+      if (message.includes('tokens_seen')) {
+        if (!streaming || state.escalations >= 2) return { kind: 'stop' };
+        return {
+          kind: 'again',
+          delayMs: AI_PROVIDER_RETRY_DELAY_MS,
+          state: { maxTokens: escalateTokenBudget(state.maxTokens), escalations: state.escalations + 1 },
+        };
+      }
+      // 响应已到却解析/质量失败：同参重来只会再错一次。
+      if (meta.retryable === false) return { kind: 'stop' };
+      // 超时不是重试能解决的：换端点比在这里干等有效。
+      if (message.includes('timeout')) return { kind: 'stop' };
+      if (meta.status === 429) {
+        const retryAfterMs = meta.retryAfterMs ?? null;
+        // 网关给的等待窗口超过耐心上限：等到了也早该换线路了。
+        if (retryAfterMs !== null && retryAfterMs > AI_PROVIDER_RETRY_AFTER_MAX_MS) return { kind: 'stop' };
+        return {
+          kind: 'again',
+          delayMs: retryAfterMs !== null
+            ? Math.max(AI_PROVIDER_RETRY_DELAY_MS, Math.min(retryAfterMs, AI_PROVIDER_RETRY_AFTER_MAX_MS))
+            : AI_PROVIDER_RATE_RETRY_DELAY_MS,
+          state,
+        };
+      }
+      if (meta.status !== undefined && meta.status >= 500) {
+        // 5xx 是网关自身故障：只重试一次兜住偶发抖动，之后交给外层换 provider。
+        return attempt === 0
+          ? { kind: 'again', delayMs: AI_PROVIDER_RETRY_DELAY_MS, state }
+          : { kind: 'stop' };
+      }
+      if (meta.status !== undefined) return { kind: 'stop' };
+      // 网络瞬断（无状态码）：快重试。
+      return { kind: 'again', delayMs: AI_PROVIDER_RETRY_DELAY_MS, state };
+    },
+  };
+}
+
 async function callSingleAiProvider(params: {
   config: AiProviderConfig;
   messages: ReturnType<typeof buildAiMessages>;
@@ -8970,8 +9030,6 @@ async function callSingleAiProvider(params: {
   qualityCheck?: (response: unknown, config: AiProviderConfig) => string | null;
   signal?: AbortSignal;
   // 期望的响应 schema：recommendation（默认，须含 items）| search-plan（检索规划，须含 queries）。
-  // 此前规划调用复用主解析、被强制要求 items，导致多轮检索规划对所有供应商 100% 抛
-  // schema_invalid，规划功能自上线起从未生效。
   schema?: 'recommendation' | 'search-plan';
   // 覆盖供应商默认超时预算（见 getProviderTimeoutMs）：分类头等可选步骤用它压短上限。
   timeoutMs?: number;
@@ -8991,31 +9049,20 @@ async function callSingleAiProvider(params: {
   // 真死流不误杀慢响应；免费/兜底模型保持非流式（响应快，且前台竞速按
   // 整包对比更简单）。
   const streaming = isGlmPrimaryStreamProvider(config);
-  // tokens_seen（正文吃满输出预算）重试时升压 max_tokens：同参重试对这类
-  // 失败是确定性复现，只有抬预算才有恢复机会。
-  let activeMaxTokens = maxTokens;
-  let requestBody = buildAiRequestBody(config, messages, activeMaxTokens, streaming);
-  let providerLastError: Error | null = null;
-  // tokens_seen 升压重试必须可以连续两次：首次升到地板×2，被掐断后还能再翻倍到
-  // 封顶。原实现一旦进入第 2 次尝试，attempt 已是 1，升压条件 attempt===0 恒假，
-  // 第二次重发的是同一份预算——对大 prompt 就是确定性复现（GLM 半截正文现场）。
-  let tokenEscalations = 0;
-  // 命中 429/5xx 时记录状态码：决定重试前用快退避还是限频级退避。
-  let lastRateLimitedStatus = 0;
-  // 429 带回的 Retry-After：优先按网关给的时间等，等不到就别重试同一家。
-  let lastRetryAfterMs: number | null = null;
+  const plan = createProviderRetryPlan({
+    config,
+    streaming,
+    maxTokens,
+    ...(params.signal ? { signal: params.signal } : {}),
+  });
 
-  // 总尝试次数 = 首发 + 两次升压：升压重试是"同参必败"的唯一出路，必须给够。
-  const maxAttempts = 3;
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    let shouldRetry = attempt < maxAttempts - 1;
-    // 每次尝试都要拿自己的 Retry-After：上一轮的等待窗口不能泄漏到这一轮。
-    lastRetryAfterMs = null;
+  return await retry(plan, async (_attempt, state) => {
+    // 用户取消后不再重试/升压：那只会把已放弃的请求再发一遍。
+    if (params.signal?.aborted) throw new DOMException('AI request cancelled', 'AbortError');
+    // 每次重试/切换供应商先撤回上一份临时结果，不能混合不同响应。
+    params.onPartialItems?.([]);
+    const requestBody = buildAiRequestBody(config, messages, state.maxTokens, streaming);
     try {
-      // 用户取消后不再重试/升压：那只会把已放弃的请求再发一遍。
-      if (params.signal?.aborted) throw new DOMException('AI request cancelled', 'AbortError');
-      // 每次重试/切换供应商先撤回上一份临时结果，不能混合不同响应。
-      params.onPartialItems?.([]);
       return await consumeWithFetchTimeout(
         url,
         {
@@ -9029,13 +9076,8 @@ async function callSingleAiProvider(params: {
           if (!response.ok) {
             const errorBody = await response.text();
             let providerMessage = response.statusText || '';
-            shouldRetry = response.status === 429 || response.status >= 500;
-            // 只有 429（真的被限流）才值得用 4s 长退避等配额恢复。
-            // 5xx（502/503/504 这类网关抖动）不是配额问题，等 4 秒既等不来配额，
-            // 又白白把一次点击拖长 8 秒——实测复测时三连 502 就是这样把
-            // 一个 344 token 的小请求拖到 27s 的。5xx 走短退避尽快重试。
-            lastRateLimitedStatus = shouldRetry && response.status === 429 ? response.status : 0;
-            lastRetryAfterMs = shouldRetry && response.status === 429
+            // 只有 429（真的被限流）才值得用 4s 长退避等配额恢复；5xx 走短退避。
+            const retryAfterMs = response.status === 429
               ? parseRetryAfterMs(response.headers.get('Retry-After'))
               : null;
             if (errorBody) {
@@ -9058,33 +9100,40 @@ async function callSingleAiProvider(params: {
             // 只显示这一句（截 240 字），没有它就看不出是哪个上游挂的。
             const upstreamLabel = response.headers.get('X-EWG-Upstream') || '';
             const upstreamSuffix = upstreamLabel ? ` (upstream: ${upstreamLabel})` : '';
-            throw new Error(
-              providerMessage
-                ? `AI API failed [${config.model}]: ${response.status} ${providerMessage}${upstreamSuffix}`
-                : `AI API failed [${config.model}]: ${response.status}${upstreamSuffix}`,
+            throw tagProviderError(
+              new Error(
+                providerMessage
+                  ? `AI API failed [${config.model}]: ${response.status} ${providerMessage}${upstreamSuffix}`
+                  : `AI API failed [${config.model}]: ${response.status}${upstreamSuffix}`,
+              ),
+              { status: response.status, retryAfterMs },
             );
           }
 
-          shouldRetry = false;
-          const outcome = streaming
-            ? await consumeAiStreamingResponse({
-                response,
-                config,
-                schema: params.schema ?? 'recommendation',
-                onStreamDelta: params.onStreamDelta,
-                onPartialItems: params.onPartialItems,
-                timeoutMs: params.timeoutMs,
-                signal: params.signal,
-              })
-            // 非流式路径也走带标签的整包解析：网关无视 stream:false 回 SSE 时
-            // 不允许炸出绕过错误口径的裸 SyntaxError。
-            : await parseWholeJsonBody(response, config, params.schema ?? 'recommendation');
-          const { parsed, reasoningText, usage } = outcome;
-          const qualityIssue = params.qualityCheck?.(parsed, config);
-          if (qualityIssue) {
-            throw new Error(getAiProviderParseErrorLabel(config, 'quality_check_failed', qualityIssue));
+          try {
+            const outcome = streaming
+              ? await consumeAiStreamingResponse({
+                  response,
+                  config,
+                  schema: params.schema ?? 'recommendation',
+                  onStreamDelta: params.onStreamDelta,
+                  onPartialItems: params.onPartialItems,
+                  timeoutMs: params.timeoutMs,
+                  signal: params.signal,
+                })
+              // 非流式路径也走带标签的整包解析：网关无视 stream:false 回 SSE 时
+              // 不允许炸出绕过错误口径的裸 SyntaxError。
+              : await parseWholeJsonBody(response, config, params.schema ?? 'recommendation');
+            const { parsed, reasoningText, usage } = outcome;
+            const qualityIssue = params.qualityCheck?.(parsed, config);
+            if (qualityIssue) {
+              throw new Error(getAiProviderParseErrorLabel(config, 'quality_check_failed', qualityIssue));
+            }
+            return { parsed, reasoningText, usage, model: config.model };
+          } catch (error) {
+            // 响应已到：解析/质量/正文流失败都不值得同参重试。
+            throw tagProviderError(error, { retryable: false });
           }
-          return { parsed, reasoningText, usage, model: config.model };
         },
         {
           headerTimeoutMs: getProviderHeaderTimeoutMs(config, params.timeoutMs),
@@ -9093,52 +9142,19 @@ async function callSingleAiProvider(params: {
       );
     } catch (error) {
       if (params.signal?.aborted) throw new DOMException('AI request cancelled', 'AbortError');
-      providerLastError = normalizeAiProviderError(error, config);
-      if (providerLastError.message.includes('tokens_seen')) {
-        // 升压不能受 attempt 限制：第二、三次尝试发的必须是更大的预算。
-        shouldRetry = tokenEscalations < 2 && streaming;
-        if (shouldRetry) {
-          tokenEscalations += 1;
-          activeMaxTokens = Math.min(
-            Math.max(activeMaxTokens ?? 2048, AI_THINKING_MIN_MAX_TOKENS) * 2,
-            AI_THINKING_MAX_TOKENS_CEILING,
-          );
-          requestBody = buildAiRequestBody(config, messages, activeMaxTokens, streaming);
-        }
+      // 统一错误口径（超时/非 Error 兜底），并保留重试判定需要的元数据。
+      const normalized = normalizeAiProviderError(error, config);
+      const meta = error as ProviderAttemptError;
+      if (normalized !== error) {
+        Object.assign(normalized, {
+          status: meta.status,
+          retryAfterMs: meta.retryAfterMs,
+          retryable: meta.retryable,
+        });
       }
-      if (providerLastError.message.includes('timeout')) {
-        shouldRetry = false;
-      }
-      // 5xx 是网关自身故障（不是本请求的错，也不是配额问题），重试同一个
-      // 网关基本是确定性复现：实测三连 502 每次都要再等一轮。只重试一次
-      // 兜住"偶发抖动"，之后立刻交给外层换下一个 provider——
-      // 那边有 6 个候选端点，比在这里干等有效得多。
-      // 错误文案形如 "AI API failed [glm-4.7-flash]: 502 Bad Gateway"，
-      // 状态码紧跟在 "]: " 之后。
-      if (/\]: 5\d\d\b/.test(providerLastError.message)) {
-        shouldRetry = attempt === 0;
-      }
-      // 网关给的等待窗口超过耐心上限：等到了也早该换线路了，重试只会把同一个
-      // IP 的限速桶再打一次（手机 CGNAT 共享出口时越打越满）。
-      if (shouldRetry && lastRetryAfterMs !== null && lastRetryAfterMs > AI_PROVIDER_RETRY_AFTER_MAX_MS) {
-        shouldRetry = false;
-      }
-      if (shouldRetry && attempt < maxAttempts - 1) {
-        const retryDelay = lastRetryAfterMs !== null
-          ? Math.max(AI_PROVIDER_RETRY_DELAY_MS, Math.min(lastRetryAfterMs, AI_PROVIDER_RETRY_AFTER_MAX_MS))
-          : lastRateLimitedStatus
-            ? AI_PROVIDER_RATE_RETRY_DELAY_MS
-            : AI_PROVIDER_RETRY_DELAY_MS;
-        lastRateLimitedStatus = 0;
-        lastRetryAfterMs = null;
-        await new Promise((resolve) => setTimeout(resolve, retryDelay));
-      } else {
-        break;
-      }
+      throw normalized;
     }
-  }
-
-  throw providerLastError || new Error(`AI API failed [${config.model}]`);
+  });
 }
 
 // 格式追问的总时长硬上限：从本轮请求开始算，超过就放弃追问直接走原有降级路径，
@@ -9294,7 +9310,7 @@ async function callAiApiWithinBudget(params: {
           config,
           // 竞速控制器只负责超时/让位，用户取消必须并联进来——否则用户点取消后
           // 这些请求还会跑到超时才结束。
-          signal: mergeAbortSignals(controllers[index].signal, userSignal),
+          signal: mergeSignals(controllers[index].signal, userSignal),
         })
           .catch((error) => {
             const message = error instanceof Error
