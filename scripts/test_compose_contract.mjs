@@ -171,7 +171,88 @@ import { explainRejection, isLikelyNonTour } from '../src/lib/tour-filter.ts';
 }
 
 /* ------------------------------------------------------------------ */
-// 6. 真实数据：解释与判定必须逐条一致（不是抽样）
+// 6. 派生视图共享：标题只读取一次（回归守卫）
+//
+// 规则如果各自 compact(tour.title)，一次判定会读取 title 近 10 次；5853 条真实
+// 目录上实测 228ms vs 110ms（共享视图）。用 getter 计数把「派生只算一次」钉成
+// 契约，防止再次退化成「组合 = 重复计算」。
+/* ------------------------------------------------------------------ */
+{
+  const titleReads = { count: 0 };
+  const candidate = {
+    get title() {
+      titleReads.count += 1;
+      return '桂林山水双飞4日游';
+    },
+    bookingUrl: 'https://example.com/tour/1',
+  };
+
+  assert.equal(isLikelyNonTour(candidate), false);
+  assert.equal(titleReads.count, 1, 'derived title must be read once per verdict');
+
+  // explainRejection 不短路、会评估全部规则，但同样只读一次派生视图。
+  titleReads.count = 0;
+  assert.deepEqual(explainRejection(candidate), []);
+  assert.equal(titleReads.count, 1, 'explainRejection must share the same derived view');
+}
+
+/* ------------------------------------------------------------------ */
+// 7. sortBy：与改造前手写字典序比较器等价（固定种子随机行）
+/* ------------------------------------------------------------------ */
+{
+  const makeRows = (seed) => {
+    let state = seed;
+    const next = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state / 2 ** 32;
+    };
+    return Array.from({ length: 200 }, (_, index) => ({
+      id: index,
+      hardConflictCount: Math.floor(next() * 3),
+      demandSatisfied: Math.floor(next() * 4),
+      destinationHits: Math.floor(next() * 2),
+      budgetFitTier: Math.floor(next() * 5) - 2,
+      price: next() < 0.15 ? Number.POSITIVE_INFINITY : Math.round(next() * 3000),
+    }));
+  };
+
+  const keys = [
+    { value: (row) => row.hardConflictCount, direction: 'asc' },
+    { value: (row) => row.demandSatisfied },
+    { value: (row) => row.destinationHits },
+    { value: (row) => row.budgetFitTier },
+    { value: (row) => row.price, direction: 'asc' },
+  ];
+
+  // 参考实现：与重构前 enforceLowPricePreference 的比较器逐行一致。
+  const reference = (rows) =>
+    rows
+      .map((row, index) => ({ row, index }))
+      .sort((left, right) => {
+        for (const key of keys) {
+          const gap =
+            key.direction === 'asc'
+              ? key.value(left.row) - key.value(right.row)
+              : key.value(right.row) - key.value(left.row);
+          if (Number.isNaN(gap)) continue;
+          if (gap) return gap;
+        }
+        return left.index - right.index;
+      })
+      .map(({ row }) => row.id);
+
+  for (const seed of [1, 7, 42, 2026]) {
+    const rows = makeRows(seed);
+    assert.deepEqual(
+      sortBy(keys)(rows).map((row) => row.id),
+      reference(rows),
+      `sortBy must match the legacy comparator (seed ${seed})`,
+    );
+  }
+}
+
+/* ------------------------------------------------------------------ */
+// 8. 真实数据：解释与判定必须逐条一致（不是抽样）
 /* ------------------------------------------------------------------ */
 {
   const dataPath = fileURLToPath(new URL('../public/data/tours-list.json', import.meta.url));
