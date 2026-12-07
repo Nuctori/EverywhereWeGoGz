@@ -6587,5 +6587,92 @@
     "address": {
       "formatted": "四川乐山峨眉山"
     }
+  },
+  "肇庆猫爪谷景区": {
+    "query": "肇庆猫爪谷景区",
+    "provider": "nominatim",
+    "latitude": 22.9941912,
+    "longitude": 112.6981213,
+    "displayName": "猫爪谷景区, 189乡道, 坪洲, 回龙镇, 高要区, 肇庆市, 广东省, 中国",
+    "level": "poi",
+    "locality": "回龙镇",
+    "providerScore": 80,
+    "address": {
+      "formatted": "猫爪谷景区, 189乡道, 坪洲, 回龙镇, 高要区, 肇庆市, 广东省, 中国"
+    }
+  },
+  "黄果树风景区 贵州 中国": {
+    "query": "黄果树风景区 贵州 中国",
+    "provider": "arcgis",
+    "latitude": 26.218,
+    "longitude": 105.064,
+    "displayName": "贵州六盘水黄果树",
+    "level": "poi",
+    "locality": "",
+    "providerScore": 87.12,
+    "address": {
+      "formatted": "贵州六盘水黄果树"
+    }
+  },
+  "巴伐利亚庄园 河源 广东 中国": {
+    "query": "巴伐利亚庄园 河源 广东 中国",
+    "provider": "photon",
+    "latitude": 23.6321744,
+    "longitude": 114.6153561,
+    "displayName": "巴伐利亚庄园 广东河源巴伐利亚庄园  高埔岗街道 源城区 广东省 中国",
+    "level": "poi",
+    "locality": "高埔岗街道",
+    "providerScore": 80,
+    "address": {
+      "formatted": "巴伐利亚庄园 广东河源巴伐利亚庄园  高埔岗街道 源城区 广东省 中国",
+      "country": "中国",
+      "province": "广东省",
+      "city": "高埔岗街道",
+      "district": "源城区",
+      "street": "广东河源巴伐利亚庄园"
+    }
+  },
+  "佛冈聚龙湾": {
+    "query": "佛冈聚龙湾",
+    "provider": "nominatim",
+    "latitude": 23.7447557,
+    "longitude": 113.4811623,
+    "displayName": "聚龙湾, G106, 佛冈县, 清远市, 广东省, 中国",
+    "level": "poi",
+    "locality": "",
+    "providerScore": 80,
+    "address": {
+      "formatted": "聚龙湾, G106, 佛冈县, 清远市, 广东省, 中国"
+    }
+  },
+  "青海湖二郎剑景区": {
+    "query": "青海湖二郎剑景区",
+    "provider": "nominatim",
+    "latitude": 36.6448316,
+    "longitude": 100.4355672,
+    "displayName": "青海湖二郎剑天河湖景区, 倒湖茶公路, 二郎剑, 共和县, 海南藏族自治州, 青海省, 813000, 中国",
+    "level": "poi",
+    "locality": "",
+    "providerScore": 80,
+    "address": {
+      "formatted": "青海湖二郎剑天河湖景区, 倒湖茶公路, 二郎剑, 共和县, 海南藏族自治州, 青海省, 813000, 中国"
+    }
+  },
+  "呼伦湖 环游东三省 呼伦贝尔 内蒙古 中国": {
+    "query": "呼伦湖 环游东三省 呼伦贝尔 内蒙古 中国",
+    "provider": "photon",
+    "latitude": 49.3297527,
+    "longitude": 117.6567426,
+    "displayName": "呼伦湖  灵泉镇 呼伦贝尔市 ᠬᠥᠯᠥᠨ ᠪᠤᠶᠢᠷ  内蒙古自治区 ᠦᠪᠦᠷ ᠮᠣᠩᠭᠤᠯ ᠤᠨ ᠥᠪᠡᠷᠲᠡᠭᠡᠨ ᠵᠠᠰᠠᠬᠣ ᠣᠷᠣᠨ 中国",
+    "level": "poi",
+    "locality": "呼伦贝尔市 ᠬᠥᠯᠥᠨ ᠪᠤᠶᠢᠷ",
+    "providerScore": 80,
+    "address": {
+      "formatted": "呼伦湖  灵泉镇 呼伦贝尔市 ᠬᠥᠯᠥᠨ ᠪᠤᠶᠢᠷ  内蒙古自治区 ᠦᠪᠦᠷ ᠮᠣᠩᠭᠤᠯ ᠤᠨ ᠥᠪᠡᠷᠲᠡᠭᠡᠨ ᠵᠠᠰᠠᠬᠣ ᠣᠷᠣᠨ 中国",
+      "country": "中国",
+      "province": "内蒙古自治区 ᠦᠪᠦᠷ ᠮᠣᠩᠭᠤᠯ ᠤᠨ ᠥᠪᠡᠷᠲᠡᠭᠡᠨ ᠵᠠᠰᠠᠬᠣ ᠣᠷᠣᠨ",
+      "city": "呼伦贝尔市 ᠬᠥᠯᠥᠨ ᠪᠤᠶᠢᠷ",
+      "district": "灵泉镇"
+    }
   }
 }
