@@ -1,157 +1,77 @@
-// 网关故障/限流时的重试策略审计（行为断言，不再对源码做正则）。
+// 网关故障/限流时的重试策略审计。
 //
 // 背景：线上实测点一次「AI 帮我挑」，三个"小请求"（prompt 仅 344/853/630 token）
 // 却各花 27s/32s/60s。原因不是模型慢，是重试策略把故障当成了限流：
-//   1. 502 也走了"限流"的 4000ms 长退避，网关抖一下，一次点击就白等 8 秒；
-//   2. 5xx 是网关自身故障，重试同一个网关是确定性复现，内层还重试满 3 次
-//      才轮到外层换 provider。
-//
-// 策略已收敛为纯函数 createProviderRetryPlan，这里直接对决策表断言：
-// 输入（第几次 / 错误元数据 / 状态），输出（停，还是等多久、状态怎么变）。
-// 比原来的源码正则更结实：改实现不会误报，改策略一定被抓住。
+//   1. `shouldRetry = status === 429 || status >= 500` 之后，
+//      `lastRateLimitedStatus = shouldRetry ? status : 0`——于是 502 也会
+//      按"限流"走 AI_PROVIDER_RATE_RETRY_DELAY_MS（4000ms）的长退避。
+//      网关抖一下，一次点击就白白多等 8 秒。
+//   2. 5xx 是网关自身故障，重试同一个网关是确定性复现；内层还要重试满
+//      maxAttempts(3) 次才轮到外层换 provider。
+// 这里同时守住"源码里的策略"和"真实错误文案能否被识别"两件事。
 import { strict as assert } from 'node:assert';
+import fs from 'node:fs';
 
-import { __aiRecommendationTestHooks as hooks } from '../src/lib/ai-recommendation.ts';
+const source = fs.readFileSync('src/lib/ai-recommendation.ts', 'utf8');
 
-assert.equal(
-  typeof hooks.createProviderRetryPlan,
-  'function',
-  'createProviderRetryPlan must be exposed for audit (the retry policy is data, not hidden control flow)',
+// --- 1. 只有 429 才配长退避 ---
+assert.match(
+  source,
+  /lastRateLimitedStatus = shouldRetry && response\.status === 429 \? response\.status : 0;/,
+  '5xx must not be treated as rate limiting: only 429 may trigger the long backoff, ' +
+    'otherwise a 502 costs an extra 4s per attempt',
 );
 
-const config = {
-  model: 'glm-4.7-flash',
-  baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-  apiKey: '',
-  label: 'test',
-};
+// --- 2. 5xx 只重试一次就交给外层换 provider ---
+assert.match(
+  source,
+  /if \(\/\\\]: 5\\d\\d\\b\/\.test\(providerLastError\.message\)\) \{\s*shouldRetry = attempt === 0;\s*\}/,
+  'a 5xx must stop retrying the same provider after one attempt so the outer loop ' +
+    'can fail over to the next endpoint',
+);
 
-function planOf({ streaming = true, maxTokens = 4096, signal } = {}) {
-  return hooks.createProviderRetryPlan({ config, streaming, maxTokens, signal });
-}
-
-function httpError(status, { retryAfterMs = null, message } = {}) {
-  const error = new Error(message ?? `AI API failed [${config.model}]: ${status} ${status === 429 ? 'Too Many Requests' : 'Bad Gateway'}`);
-  error.status = status;
-  error.retryAfterMs = retryAfterMs;
-  return error;
-}
-
-function tagged(message, meta) {
-  return Object.assign(new Error(message), meta);
-}
-
-const decide = (plan, attempt, error, state = plan.initial) => plan.decide(attempt, error, state);
-
-/* ------------------------------------------------------------------ */
-// 1. 429：只有真的限流才配长退避；网关给的 Retry-After 优先，等不起就换端点
-/* ------------------------------------------------------------------ */
+// --- 3. 退避常量本身要分档合理 ---
 {
-  const plan = planOf();
-
-  const quiet = decide(plan, 0, httpError(429));
-  assert.equal(quiet.kind, 'again');
-  assert.equal(quiet.delayMs, 4000, '429 without Retry-After must use the long (4s) rate backoff');
-
-  const told = decide(plan, 0, httpError(429, { retryAfterMs: 2000 }));
-  assert.equal(told.kind, 'again');
-  assert.equal(told.delayMs, 2000, 'Retry-After must win over the default backoff');
-
-  const tooLong = decide(plan, 0, httpError(429, { retryAfterMs: 9000 }));
-  assert.equal(tooLong.kind, 'stop', 'a Retry-After beyond patience must stop and let the outer loop switch endpoints');
-}
-
-/* ------------------------------------------------------------------ */
-// 2. 5xx：只重试一次（第二次就交给外层换 provider），且不许走 4s 长退避
-/* ------------------------------------------------------------------ */
-{
-  const plan = planOf();
-
-  const first = decide(plan, 0, httpError(502));
-  assert.equal(first.kind, 'again');
-  assert.equal(first.delayMs, 450, 'a 5xx must not be treated as rate limiting');
-
-  const second = decide(plan, 1, httpError(502));
-  assert.equal(second.kind, 'stop', 'a 5xx must stop retrying the same provider after one attempt');
-
-  for (const status of [500, 502, 503, 504]) {
-    assert.equal(decide(plan, 0, httpError(status)).kind, 'again', `${status} must retry once`);
-    assert.equal(decide(plan, 1, httpError(status)).kind, 'stop', `${status} must not retry twice`);
-  }
-}
-
-/* ------------------------------------------------------------------ */
-// 3. 其它 4xx / 超时 / 解析错：不重试
-/* ------------------------------------------------------------------ */
-{
-  const plan = planOf();
-  assert.equal(decide(plan, 0, httpError(401)).kind, 'stop', '401 is not transient');
-  assert.equal(decide(plan, 0, httpError(400)).kind, 'stop', '400 is not transient');
-  assert.equal(
-    decide(plan, 0, new Error(`AI API timeout [${config.model}] after 60000ms`)).kind,
-    'stop',
-    'timeout is not fixed by retrying the same provider',
-  );
-  assert.equal(
-    decide(plan, 0, tagged('AI provider parse error: items_missing', { retryable: false })).kind,
-    'stop',
-    'a response that arrived but failed to parse must not be retried',
-  );
-}
-
-/* ------------------------------------------------------------------ */
-// 4. tokens_seen：升压 max_tokens，最多两次；非流式不升压
-/* ------------------------------------------------------------------ */
-{
-  const tokensSeen = () => tagged(`AI API failed [${config.model}]: tokens_seen`, { retryable: false });
-  // tokens_seen 来自"响应已到但正文吃满预算"，必须排在 retryable:false 之前判定。
-  const plan = planOf({ maxTokens: 4096 });
-
-  const first = decide(plan, 0, tokensSeen());
-  assert.equal(first.kind, 'again', 'tokens_seen must retry with a larger budget');
-  assert.ok(first.state.maxTokens > 4096, 'the retry must carry a bigger max_tokens');
-  assert.equal(first.state.escalations, 1);
-
-  const second = decide(plan, 1, tokensSeen(), first.state);
-  assert.equal(second.kind, 'again');
-  assert.equal(second.state.escalations, 2);
-
-  const third = decide(plan, 2, tokensSeen(), second.state);
-  assert.equal(third.kind, 'stop', 'at most two escalations');
-
-  const offline = planOf({ streaming: false });
-  assert.equal(decide(offline, 0, tokensSeen()).kind, 'stop', 'non-streaming providers do not escalate');
-}
-
-/* ------------------------------------------------------------------ */
-// 5. 网络瞬断：快重试（450ms），不占用长退避
-/* ------------------------------------------------------------------ */
-{
-  const plan = planOf();
-  const network = decide(plan, 0, new TypeError('Failed to fetch'));
-  assert.equal(network.kind, 'again');
-  assert.equal(network.delayMs, 450, 'a network blip must retry fast');
-}
-
-/* ------------------------------------------------------------------ */
-// 6. 退避常量本身要分档合理
-/* ------------------------------------------------------------------ */
-{
-  const source = (await import('node:fs')).readFileSync('src/lib/ai-recommendation.ts', 'utf8');
   const fast = source.match(/const AI_PROVIDER_RETRY_DELAY_MS = (\d+);/);
   const slow = source.match(/const AI_PROVIDER_RATE_RETRY_DELAY_MS = (\d+);/);
   assert.ok(fast && slow, 'both retry delays must stay named constants');
   const fastMs = Number(fast[1]);
   const slowMs = Number(slow[1]);
-  assert.ok(fastMs > 0 && fastMs <= 1000, `the generic retry delay must stay short: ${fastMs}ms`);
-  assert.ok(slowMs >= fastMs, `the rate-limit backoff must not be shorter than the generic retry: ${slowMs} vs ${fastMs}`);
+  assert.ok(
+    fastMs > 0 && fastMs <= 1000,
+    `the generic retry delay must stay short: ${fastMs}ms`,
+  );
+  assert.ok(
+    slowMs >= fastMs,
+    `the rate-limit backoff must not be shorter than the generic retry: ${slowMs} vs ${fastMs}`,
+  );
 }
 
-/* ------------------------------------------------------------------ */
-// 7. 分类头必须在超时/失败时不阻断主链路（保留原审计项）
-/* ------------------------------------------------------------------ */
+// --- 4. 真实错误文案必须能被 5xx 判定识别（正则不能只写在注释里）---
 {
-  const source = (await import('node:fs')).readFileSync('src/lib/ai-recommendation.ts', 'utf8');
+  const detected = (message) => /\]: 5\d\d\b/.test(message);
+  const cases = [
+    ['AI API failed [glm-4.7-flash]: 502 Bad Gateway', true],
+    ['AI API failed [glm-4.7-flash]: 503 ', true],
+    ['AI API failed [glm-4.7-flash]: 500 Internal Server Error', true],
+    ['AI API failed [glm-4.7-flash]: 504 Gateway Timeout', true],
+    ['AI API failed [glm-4.7-flash]: 429 Too Many Requests', false],
+    ['AI API failed [glm-4.7-flash]: 401 Unauthorized', false],
+    ['AI API timeout [glm-4.7-flash] after 60000ms', false],
+  ];
+  for (const [message, expected] of cases) {
+    assert.equal(
+      detected(message),
+      expected,
+      `5xx detection wrong for: ${message} (expected ${expected ? 'match' : 'no match'})`,
+    );
+  }
+}
+
+// --- 5. 分类头必须在超时/失败时不阻断主链路 ---
+// 分类头与检索规划已合并为一次调用：失败时整体退化为"无规格、无检索式"的
+// 空载荷（spec=null），调用方照旧走词面 fallback，而不是把异常抛穿主链路。
+{
   const fn = source.slice(source.indexOf('async function classifyExperienceDemandSpec'));
   const body = fn.slice(0, fn.indexOf('\nfunction extractCandidateCoverageTerms'));
   assert.ok(

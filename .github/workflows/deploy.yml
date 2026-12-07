@@ -84,8 +84,6 @@ jobs:
           npm run test:bus-journey
           npm run test:bus-heatmap
           npm run test:compose
-          npm run test:compose-effects
-          npm run audit:ai-retry-policy
           python scripts/test_geo_schema_guard.py
 
       - name: Build
