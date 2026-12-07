@@ -302,3 +302,24 @@ export function explainRejection(tour: TourFilterCandidate): string[] {
 export function isDisplayableTour(tour: TourFilterCandidate) {
   return !isLikelyNonTour(tour);
 }
+
+/**
+ * 测试专用：冻结旧实现 oracle 所需的规则输入表。
+ *
+ * 等价性测试把重构前的 if 链作为对照物（见 scripts/test_compose_contract.mjs）。
+ * 对照物的控制流由 fixture 自己复制，词表与实现共用，避免重复维护两套数据。
+ */
+export const __tourFilterRuleTables = {
+  AD_HINTS,
+  TICKET_HINTS,
+  TRANSPORT_ONLY_HINTS,
+  TRANSPORT_PRICE_HINTS,
+  TRANSPORT_ONLY_ROUTES,
+  MERCHANDISE_BRANDS,
+  GARBLED_TRANSPORT_HINTS,
+  MERCHANDISE_HINTS,
+  BASE_TOUR_HINTS,
+  DAY_PATTERN,
+  PACKAGING_PATTERN,
+  MULTIPACK_PATTERN,
+} as const;

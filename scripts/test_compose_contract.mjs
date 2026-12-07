@@ -9,7 +9,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { allOf, anyOf, memoize, not, pipe, sortBy } from '../src/lib/compose.ts';
-import { explainRejection, isLikelyNonTour } from '../src/lib/tour-filter.ts';
+import { compareCalendarDates, parseCalendarDate } from '../src/lib/calendar-date.ts';
+import { __tourFilterRuleTables as RULE_TABLES, explainRejection, isLikelyNonTour } from '../src/lib/tour-filter.ts';
+import { getEffectiveDepartureDates } from '../src/lib/tour-recommendation.ts';
 
 /* ------------------------------------------------------------------ */
 // 1. pipe：从左到右，且满足结合律
@@ -252,7 +254,68 @@ import { explainRejection, isLikelyNonTour } from '../src/lib/tour-filter.ts';
 }
 
 /* ------------------------------------------------------------------ */
-// 8. 真实数据：解释与判定必须逐条一致（不是抽样）
+// 8. 冻结的旧实现 oracle：规则表必须与重构前的 if 链逐条一致
+//
+// explainRejection ⇔ isLikelyNonTour 是同源派生，只能证明两个视图自洽；要证明
+// 「迁移没丢规则」，必须有一个独立演化的对照物。下面这份 if 链来自 d60729f702
+// 之前的实现，故意复制一份而不是复用新代码——不要顺手把它「修好」，它就是基准。
+/* ------------------------------------------------------------------ */
+const legacyCompact = (text) => (text || '').replace(/\s+/g, '');
+const legacyIncludesAny = (text, hints) => hints.some((hint) => text.includes(hint));
+const legacyHasStrongTourSignal = (title) => {
+  const compactTitle = legacyCompact(title);
+  const dynamicTourHints = compactTitle.includes('\u5c0f\u7ea2\u82b1')
+    ? RULE_TABLES.BASE_TOUR_HINTS.filter((hint) => hint !== '\u51fa\u53d1')
+    : RULE_TABLES.BASE_TOUR_HINTS;
+  return RULE_TABLES.DAY_PATTERN.test(compactTitle) || legacyIncludesAny(compactTitle, dynamicTourHints);
+};
+const legacyLooksLikeMerchandise = (title) =>
+  legacyIncludesAny(title, RULE_TABLES.MERCHANDISE_HINTS) ||
+  RULE_TABLES.PACKAGING_PATTERN.test(title) ||
+  RULE_TABLES.MULTIPACK_PATTERN.test(title);
+
+function legacyIsLikelyNonTour(tour) {
+  const title = legacyCompact(tour.title);
+  const bookingUrl = (tour.bookingUrl || '').toLowerCase();
+
+  if (!title) return true;
+  if (legacyIncludesAny(title, RULE_TABLES.AD_HINTS)) return true;
+  if (bookingUrl.includes('/tickets/') || bookingUrl.includes('/hotel/')) return true;
+  if (
+    tour.source === '\u5eb7\u8f89' &&
+    bookingUrl.includes('cctpage.com') &&
+    (tour.price || 0) <= 150
+  ) return true;
+  if (legacyIncludesAny(title, RULE_TABLES.TICKET_HINTS)) return true;
+  if (
+    legacyIncludesAny(title, RULE_TABLES.TRANSPORT_ONLY_HINTS) &&
+    (legacyIncludesAny(title, RULE_TABLES.TRANSPORT_PRICE_HINTS) ||
+      legacyIncludesAny(title, RULE_TABLES.TRANSPORT_ONLY_ROUTES) ||
+      title.includes('\u5df4\u58eb\u4ee3\u8ba2'))
+  ) return true;
+  if (
+    title.includes('\u81ea\u7531\u884c') &&
+    legacyIncludesAny(title, ['\u53cc\u7a0b\u4ea4\u901a', '\u62fc\u8f66', '\u53e3\u5cb8', '\u63a5\u9001'])
+  ) return true;
+  if (legacyIncludesAny(title, RULE_TABLES.GARBLED_TRANSPORT_HINTS)) return true;
+  if (legacyLooksLikeMerchandise(title) && !legacyHasStrongTourSignal(title)) return true;
+  if (legacyIncludesAny(title, RULE_TABLES.MERCHANDISE_BRANDS)) return true;
+  if (tour.source === '\u5e7f\u4e4b\u65c5' && (tour.price || 0) <= 120 && !legacyHasStrongTourSignal(title)) return true;
+  return false;
+}
+
+// 班期解析的旧实现（memoize 之前），同样作为对照物：缓存不能改变结果。
+const legacyEffectiveDepartureDates = (tour) => {
+  const uniqueDates = new Set();
+  for (const value of [tour.departureDate, ...(tour.departureDates || [])]) {
+    const candidate = parseCalendarDate(value);
+    if (candidate) uniqueDates.add(candidate);
+  }
+  return Array.from(uniqueDates).sort(compareCalendarDates);
+};
+
+/* ------------------------------------------------------------------ */
+// 9. 真实数据：旧实现 / 新实现 / 解释视图三方逐条一致（不是抽样）
 /* ------------------------------------------------------------------ */
 {
   const dataPath = fileURLToPath(new URL('../public/data/tours-list.json', import.meta.url));
@@ -261,16 +324,73 @@ import { explainRejection, isLikelyNonTour } from '../src/lib/tour-filter.ts';
 
   let rejected = 0;
   for (const entry of tours) {
-    const explained = explainRejection(entry).length > 0;
+    const id = entry?.id ?? entry?.title ?? '(unknown)';
+    const legacyVerdict = legacyIsLikelyNonTour(entry);
+    assert.equal(isLikelyNonTour(entry), legacyVerdict, `legacy/new verdict mismatch on tour ${id}`);
     assert.equal(
-      explained,
-      isLikelyNonTour(entry),
-      `rule/verdict mismatch on tour ${entry?.id ?? entry?.title ?? '(unknown)'}`,
+      explainRejection(entry).length > 0,
+      legacyVerdict,
+      `explainRejection disagrees with legacy on tour ${id}`,
     );
-    if (explained) rejected += 1;
+    if (legacyVerdict) rejected += 1;
+
+    assert.deepEqual(
+      getEffectiveDepartureDates(entry),
+      legacyEffectiveDepartureDates(entry),
+      `departure dates mismatch on tour ${id}`,
+    );
   }
+
+  // 内容键缓存：新对象、同内容必须命中同一份结果（React 每轮重渲染都会重建对象）。
+  const sample = tours.find((entry) => (entry.departureDates || []).length > 0) ?? tours[0];
+  assert.equal(
+    getEffectiveDepartureDates(sample),
+    getEffectiveDepartureDates({ ...sample }),
+    'content-keyed cache must survive a re-created object',
+  );
 
   assert.ok(rejected > 0, 'sanity: the catalog must contain some non-tour rows');
   assert.ok(rejected < tours.length, 'sanity: the catalog must contain displayable tours');
-  console.log(`PASS compose contract; real catalog: ${tours.length} rows, ${rejected} rejected`);
+
+  // 规则触发语料：真实目录几乎都是合规线路（5853 行里只有 4 行被拒），单靠它
+  // 证明不了「每条规则都还在」。用词表本身生成变体，让 11 条规则各自被点亮，
+  // 再与旧实现逐条对拍——这才是有牙的等价性证明。
+  const sampleTours = tours.filter((_, index) => index % 37 === 0);
+  const variants = [];
+  const addVariant = (patch) => {
+    for (const tour of sampleTours) variants.push({ ...tour, ...patch });
+  };
+  addVariant({ title: '' });
+  for (const hint of RULE_TABLES.AD_HINTS) addVariant({ title: hint });
+  for (const hint of RULE_TABLES.TICKET_HINTS) addVariant({ title: hint });
+  for (const hint of RULE_TABLES.TRANSPORT_ONLY_HINTS) addVariant({ title: `${hint} 单程` });
+  for (const hint of RULE_TABLES.TRANSPORT_ONLY_ROUTES) addVariant({ title: `直通车 ${hint}` });
+  for (const hint of RULE_TABLES.MERCHANDISE_BRANDS) addVariant({ title: `${hint} 双肩包` });
+  for (const hint of RULE_TABLES.GARBLED_TRANSPORT_HINTS) addVariant({ title: hint });
+  for (const hint of RULE_TABLES.MERCHANDISE_HINTS.slice(0, 40)) addVariant({ title: hint });
+  addVariant({ bookingUrl: 'https://example.com/tickets/1' });
+  addVariant({ bookingUrl: 'https://example.com/hotel/1' });
+  addVariant({ source: '康辉', bookingUrl: 'https://cctpage.com/p/1', price: 120 });
+  addVariant({ source: '康辉', bookingUrl: 'https://cctpage.com/p/1', price: 500 });
+  addVariant({ source: '广之旅', price: 99 });
+  addVariant({ source: '广之旅', price: 99, title: '温泉酒店2天游' });
+
+  let variantRejected = 0;
+  for (const variant of variants) {
+    const legacyVerdict = legacyIsLikelyNonTour(variant);
+    assert.equal(
+      isLikelyNonTour(variant),
+      legacyVerdict,
+      `legacy/new mismatch on variant ${JSON.stringify(variant.title)} source=${variant.source ?? ''}`,
+    );
+    if (legacyVerdict) variantRejected += 1;
+  }
+  assert.ok(
+    variantRejected > variants.length / 4,
+    `variant corpus must exercise the rejection rules (${variantRejected}/${variants.length})`,
+  );
+
+  console.log(
+    `PASS compose contract; real catalog: ${tours.length} rows, ${rejected} rejected; variants: ${variants.length}, ${variantRejected} rejected`,
+  );
 }
