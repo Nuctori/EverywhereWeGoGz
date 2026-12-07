@@ -1,5 +1,6 @@
 // 线路过滤引擎：用标题、价格、来源和链接启发式识别真实旅游线路，排除广告、票务和商品噪音。
 import type { Tour } from '@/types/tour';
+import { anyOf, type Predicate } from '@/lib/compose';
 
 const AD_HINTS = ['\u626b\u7801\u53ef\u8fdb', '\u6d3b\u52a8\u7fa4', '\u5df2\u7ed3\u675f'];
 
@@ -211,68 +212,79 @@ function looksLikeMerchandise(title: string) {
 type TourFilterCandidate = Pick<Tour, 'title' | 'bookingUrl'> &
   Partial<Pick<Tour, 'source' | 'price'>>;
 
-export function isLikelyNonTour(tour: TourFilterCandidate) {
-  const title = compact(tour.title);
-  const bookingUrl = (tour.bookingUrl || '').toLowerCase();
+type RejectionRule = { id: string; reject: Predicate<TourFilterCandidate> };
 
-  // 标题为空通常就是脏数据，直接过滤。
-  if (!title) {
-    return true;
-  }
+// 拒绝规则是独立的具名谓词：顺序只影响 explainRejection 的展示顺序，不影响
+// 判定结果（析取可交换）。新增一条规则 = 往数组里加一项，而不是往函数中间
+// 插一段 if；规则可单测、可解释，审计脚本也能输出「为什么被过滤」。
+const REJECTION_RULES: readonly RejectionRule[] = [
+  { id: 'empty-title', reject: (tour) => !compact(tour.title) },
+  { id: 'ad-copy', reject: (tour) => includesAny(compact(tour.title), AD_HINTS) },
+  {
+    id: 'booking-url-noise',
+    reject: (tour) => {
+      const bookingUrl = (tour.bookingUrl || '').toLowerCase();
+      return bookingUrl.includes('/tickets/') || bookingUrl.includes('/hotel/');
+    },
+  },
+  {
+    id: 'cheap-kanghui-cct',
+    reject: (tour) =>
+      tour.source === '康辉' &&
+      (tour.bookingUrl || '').toLowerCase().includes('cctpage.com') &&
+      (tour.price || 0) <= 150,
+  },
+  { id: 'ticket-product', reject: (tour) => includesAny(compact(tour.title), TICKET_HINTS) },
+  {
+    id: 'transport-only',
+    reject: (tour) => {
+      const title = compact(tour.title);
+      return (
+        includesAny(title, TRANSPORT_ONLY_HINTS) &&
+        (includesAny(title, TRANSPORT_PRICE_HINTS) ||
+          includesAny(title, TRANSPORT_ONLY_ROUTES) ||
+          title.includes('巴士代订'))
+      );
+    },
+  },
+  {
+    id: 'free-travel-transport',
+    reject: (tour) => {
+      const title = compact(tour.title);
+      return title.includes('自由行') && includesAny(title, ['双程交通', '拼车', '口岸', '接送']);
+    },
+  },
+  {
+    id: 'garbled-transport',
+    reject: (tour) => includesAny(compact(tour.title), GARBLED_TRANSPORT_HINTS),
+  },
+  {
+    id: 'merchandise',
+    reject: (tour) => {
+      const title = compact(tour.title);
+      return looksLikeMerchandise(title) && !hasStrongTourSignal(title);
+    },
+  },
+  {
+    id: 'merchandise-brand',
+    reject: (tour) => includesAny(compact(tour.title), MERCHANDISE_BRANDS),
+  },
+  {
+    id: 'cheap-guangzhilv',
+    reject: (tour) => {
+      const title = compact(tour.title);
+      return tour.source === '广之旅' && (tour.price || 0) <= 120 && !hasStrongTourSignal(title);
+    },
+  },
+];
 
-  // 广告拉群类文案直接过滤，避免营销内容进入线路列表。
-  if (includesAny(title, AD_HINTS)) {
-    return true;
-  }
+export const isLikelyNonTour: Predicate<TourFilterCandidate> = anyOf(
+  ...REJECTION_RULES.map((rule) => rule.reject),
+);
 
-  if (bookingUrl.includes('/tickets/') || bookingUrl.includes('/hotel/')) {
-    return true;
-  }
-
-  if (
-    tour.source === '\u5eb7\u8f89' &&
-    bookingUrl.includes('cctpage.com') &&
-    (tour.price || 0) <= 150
-  ) {
-    return true;
-  }
-
-  if (includesAny(title, TICKET_HINTS)) {
-    return true;
-  }
-
-  if (
-    includesAny(title, TRANSPORT_ONLY_HINTS) &&
-    (includesAny(title, TRANSPORT_PRICE_HINTS) ||
-      includesAny(title, TRANSPORT_ONLY_ROUTES) ||
-      title.includes('\u5df4\u58eb\u4ee3\u8ba2'))
-  ) {
-    return true;
-  }
-
-  if (title.includes('\u81ea\u7531\u884c') && includesAny(title, ['\u53cc\u7a0b\u4ea4\u901a', '\u62fc\u8f66', '\u53e3\u5cb8', '\u63a5\u9001'])) {
-    return true;
-  }
-
-  // 已知乱码交通词也视为交通噪音，防止历史脏编码漏网。
-  if (includesAny(title, GARBLED_TRANSPORT_HINTS)) {
-    return true;
-  }
-
-  // 商品或特产命中后通常过滤，但若同时有强旅游信号则宁可保守保留。
-  if (looksLikeMerchandise(title) && !hasStrongTourSignal(title)) {
-    return true;
-  }
-
-  if (includesAny(title, MERCHANDISE_BRANDS)) {
-    return true;
-  }
-
-  if (tour.source === '\u5e7f\u4e4b\u65c5' && (tour.price || 0) <= 120 && !hasStrongTourSignal(title)) {
-    return true;
-  }
-
-  return false;
+/** 返回命中的拒绝规则 id（空数组 = 可展示）。 */
+export function explainRejection(tour: TourFilterCandidate): string[] {
+  return REJECTION_RULES.filter((rule) => rule.reject(tour)).map((rule) => rule.id);
 }
 
 export function isDisplayableTour(tour: TourFilterCandidate) {

@@ -103,6 +103,7 @@
     "prepare:wechat-publish-bundle": "node scripts/prepare_wechat_publish_bundle.mjs",
     "publish:wechat-draft": "node scripts/publish_wechat_draft.mjs",
     "test:tour-facts": "node --no-warnings --experimental-strip-types --loader ./scripts/ts-alias-loader.mjs scripts/test_tour_facts.mjs",
+    "test:compose": "node --no-warnings --experimental-strip-types --loader ./scripts/ts-alias-loader.mjs scripts/test_compose_contract.mjs",
     "test:departure-date-display": "node --experimental-strip-types --loader ./scripts/ts-alias-loader.mjs scripts/test_departure_date_display.ts",
     "test:source-detail-url": "node --experimental-strip-types --loader ./scripts/ts-alias-loader.mjs scripts/test_source_detail_url.mjs",
     "test:weekly-wechat-article": "node scripts/test_weekly_wechat_article.mjs",

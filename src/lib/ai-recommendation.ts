@@ -24,6 +24,7 @@ import {
 import { DESTINATION_ALIASES, isBlockedDestinationAliasMatch } from '@/lib/destination-resolver';
 import { todayCalendarDate } from '@/lib/calendar-date';
 import { storedAiProviderConfigSchema } from '@/lib/runtime-schemas';
+import { sortBy } from '@/lib/compose';
 
 // 常量区统一描述推荐链路的容量、超时和缓存策略，避免各阶段各自硬编码。
 const AI_CONFIG_STORAGE_KEY = 'travel-ai-provider-config';
@@ -3625,25 +3626,34 @@ function enforceLowPricePreference(
   const demands = demandSpec?.demands ?? buildExperienceDemandSpec(userText);
   const mode = demandSpec?.source === 'classifier' ? 'profile' : 'lexical';
   const coverageTerms = getCoverageTermsForQuality(userText);
-  return pool.map((item, index) => {
+  // 键序即策略：冲突最少 → 需求满足 → 目的地命中 → 覆盖 → 班期 → 预算档 → 价格。
+  // 排序规则完全由这份键表描述；新增一个排序维度 = 加一行，不用再动比较器控制流。
+  const rows = pool.map((item) => {
     const primitive = byId.get(item.tourId);
     const conflicts = primitive ? getPrimitiveConflictReasons(intent, primitive) : ['unknown'];
     const relevance = getRecommendationRelevanceMetrics(item, primitive, { intent, coverageTerms, conflictReasons: conflicts });
-    return { item, index, keys: [
-      -conflicts.length,
-      primitive ? getDemandSatisfiedCount(demands, primitive, mode) : 0,
-      primitive ? getMatchedDestinationHints(intent, primitive).length : 0,
-      relevance.coverageCount,
-      relevance.scheduleCoverageCount,
-      relevance.budgetFitTier,
-    ], price: primitive && Number.isFinite(primitive.price) && primitive.price > 0 ? primitive.price : Number.POSITIVE_INFINITY };
-  }).sort((left, right) => {
-    for (let i = 0; i < left.keys.length; i += 1) {
-      const gap = right.keys[i] - left.keys[i];
-      if (gap) return gap;
-    }
-    return (left.price < right.price ? -1 : left.price > right.price ? 1 : 0) || left.index - right.index;
-  }).slice(0, includePool ? MAX_AI_SELECTED_ITEMS : items.length).map(({ item }) => item);
+    return {
+      item,
+      hardConflictCount: conflicts.length,
+      demandSatisfied: primitive ? getDemandSatisfiedCount(demands, primitive, mode) : 0,
+      destinationHits: primitive ? getMatchedDestinationHints(intent, primitive).length : 0,
+      coverageCount: relevance.coverageCount,
+      scheduleCoverageCount: relevance.scheduleCoverageCount,
+      budgetFitTier: relevance.budgetFitTier,
+      price: primitive && Number.isFinite(primitive.price) && primitive.price > 0 ? primitive.price : Number.POSITIVE_INFINITY,
+    };
+  });
+  return sortBy<typeof rows[number]>([
+    { value: (row) => row.hardConflictCount, direction: 'asc' },
+    { value: (row) => row.demandSatisfied },
+    { value: (row) => row.destinationHits },
+    { value: (row) => row.coverageCount },
+    { value: (row) => row.scheduleCoverageCount },
+    { value: (row) => row.budgetFitTier },
+    { value: (row) => row.price, direction: 'asc' },
+  ])(rows)
+    .slice(0, includePool ? MAX_AI_SELECTED_ITEMS : items.length)
+    .map(({ item }) => item);
 }
 
 function prioritizeRecommendationItems(

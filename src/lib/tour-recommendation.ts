@@ -1,6 +1,7 @@
 // 本地推荐评分：以“当下可出发价值”为核心，随日期每日变化。
 // 价值 = 临近度(指数衰减) + 可选密度 + 新品/热度微调；无未来班期直接沉底。
 import type { TourSummary } from '@/types/tour';
+import { memoize } from '@/lib/compose';
 import {
   addCalendarDays,
   compareCalendarDates,
@@ -26,31 +27,28 @@ export function getUpcomingDates(
 // 点一次「AI 帮我挑」这类调用会叠到几十次，线上 CPU 剖面里日期解析占到 35%。
 // 这里按"日期字段内容"缓存结果：候选数组每轮重渲染都会重建对象，用对象引用
 // 做键会永远不命中，用内容做键才能跨渲染复用。
-const effectiveDepartureDatesCache = new Map<string, string[]>();
-const EFFECTIVE_DEPARTURE_DATES_CACHE_MAX = 20000;
+const EFFECTIVE_DEPARTURE_DATES_CACHE_MAX = 20_000;
 
-export function getEffectiveDepartureDates(tour: Pick<TourSummary, 'departureDate' | 'departureDates'>) {
-  const dates = tour.departureDates || [];
-  // 键必须只由"影响结果的字段"组成，避免不同线路撞键。
-  const cacheKey = `${tour.departureDate ?? ''}\u0000${dates.join('\u0001')}`;
-  const cached = effectiveDepartureDatesCache.get(cacheKey);
-  if (cached) return cached;
+type DepartureDateSource = Pick<TourSummary, 'departureDate' | 'departureDates'>;
 
-  const values = [tour.departureDate, ...dates];
+const resolveEffectiveDepartureDates = (tour: DepartureDateSource) => {
+  const values = [tour.departureDate, ...(tour.departureDates || [])];
   const uniqueDates = new Set<string>();
-
   for (const value of values) {
     const candidate = parseCalendarDate(value);
     if (candidate) uniqueDates.add(candidate);
   }
+  return Array.from(uniqueDates).sort(compareCalendarDates);
+};
 
-  const result = Array.from(uniqueDates).sort(compareCalendarDates);
-  // 简单上限：超过就整体清空，避免无限增长（候选池规模是有限的，正常不会触发）。
-  if (effectiveDepartureDatesCache.size >= EFFECTIVE_DEPARTURE_DATES_CACHE_MAX) {
-    effectiveDepartureDatesCache.clear();
-  }
-  effectiveDepartureDatesCache.set(cacheKey, result);
-  return result;
+const getCachedEffectiveDepartureDates = memoize<DepartureDateSource, string[]>(
+  (tour) => `${tour.departureDate ?? ''}\u0000${(tour.departureDates || []).join('\u0001')}`,
+  resolveEffectiveDepartureDates,
+  { max: EFFECTIVE_DEPARTURE_DATES_CACHE_MAX },
+);
+
+export function getEffectiveDepartureDates(tour: DepartureDateSource): string[] {
+  return getCachedEffectiveDepartureDates(tour);
 }
 
 export function getRecommendationScore(

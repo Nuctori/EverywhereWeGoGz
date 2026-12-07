@@ -83,6 +83,7 @@ jobs:
           npm run test:destination-aliases
           npm run test:bus-journey
           npm run test:bus-heatmap
+          npm run test:compose
           python scripts/test_geo_schema_guard.py
 
       - name: Build
