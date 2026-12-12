@@ -4,7 +4,7 @@
 
 import { readUpstreamError, readUsableBody } from './upstream-body.ts';
 
-const ALLOWED_ORIGINS = new Set([
+export const ALLOWED_ORIGINS = new Set([
   'https://nuctori.github.io',
   'http://localhost:5173',
   'http://127.0.0.1:5173',
@@ -188,6 +188,28 @@ export default {
         headers: { ...cors, 'Content-Type': 'application/json' },
       });
     }
+    return runProxy(request, env, incomingBody, requestStartedAt, localProxyUrl, localProxyHosts);
+  },
+};
+
+// Tasks have their own edge admission. Never pass the entire environment (paid
+// model overrides, local relay, configurable third parties) to the shared pool.
+export function runFreeTask(env: Record<string, string>, incomingBody: unknown) {
+  const request = new Request('https://ai.114124.xyz/v1/chat/completions', {
+    method: 'POST', signal: AbortSignal.timeout(150_000),
+  });
+  return runProxy(request, {
+    BIGMODEL_API_KEY: env.BIGMODEL_API_KEY,
+    BIGMODEL_API_KEY_2: env.BIGMODEL_API_KEY_2,
+    ENABLE_KILO_FREE: env.ENABLE_KILO_FREE,
+    OPENROUTER_API_KEY: env.OPENROUTER_API_KEY,
+    OPENROUTER_API_KEY_2: env.OPENROUTER_API_KEY_2,
+  }, incomingBody, Date.now(), '', undefined, true);
+}
+
+async function runProxy(request: Request, env: Record<string, string>, incomingBody: unknown,
+  requestStartedAt: number, localProxyUrl: string, localProxyHosts?: Set<string>, task = false): Promise<Response> {
+    const cors = corsHeaders(request.headers.get('Origin') || '');
     const forwarded = pickForwardFields(incomingBody);
 
     const { thinking: _thinking, ...standard } = forwarded;
@@ -290,7 +312,7 @@ export default {
     for (const item of candidates) {
       const started = Date.now();
       if (request.signal.aborted || started >= deadline) break;
-      const id = `${item.label}:${mode}`;
+      const id = `${task ? 'task:' : ''}${item.label}:${mode}`;
       const prior = upstreamHealth.get(id);
       if (prior && (prior.probing || prior.until > started)) {
         console.info('ai_upstream', { upstream: item.label, mode, event: prior.probing ? 'probe_in_flight' : 'cooldown_skip' });
@@ -307,7 +329,7 @@ export default {
       if (pool) pool.probing = true;
       attempted = true;
       const controller = new AbortController();
-      let timer: ReturnType<typeof setTimeout>;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const arm = () => {
         clearTimeout(timer);
         timer = setTimeout(() => controller.abort(), Math.max(0, Math.min(item.timeout, deadline - Date.now())));
@@ -405,7 +427,7 @@ export default {
         if (prior) prior.probing = false;
         if (pool) pool.probing = false;
         console.info('ai_upstream', { upstream: item.label, mode, probe: Boolean(prior || pool), status, elapsedMs: Date.now() - started,
-          ...(upstreamError ? { upstreamError } : {}),
+          ...(!task && upstreamError ? { upstreamError } : {}),
           event: request.signal.aborted ? 'cancelled' : accepted ? 'content_ok' : gatewayLimited ? 'gateway_rate_limited' : 'failed' });
         if (shouldCool && !request.signal.aborted) {
           const key = gatewayLimited ? 'kilo:gateway' : id;
@@ -439,5 +461,4 @@ export default {
       elapsedMs: Date.now() - requestStartedAt,
     });
     return Response.json({ error: { message: `all upstreams failed: ${failures.join(' | ') || 'no upstream configured'}` } }, { status: 502, headers: cors });
-  },
-};
+}

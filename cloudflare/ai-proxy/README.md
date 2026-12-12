@@ -4,6 +4,30 @@
 实现"客户端不明文"。Worker 内置整条供应商链（bigmodel GLM → SiliconFlow Qwen →
 OpenRouter :free），按序重试，带 Origin 白名单 + 每 IP 限速。
 
+## 内置异步任务（与同步代理并存）
+
+`https://ai.114124.xyz/v1/tasks`：每个任务在客户端用安全随机源生成 32 字节，转为 64 位小写 hex，每次仅通过 `X-Task-Token` 发送。不可放进 URL、日志或聊天正文；不用 Authorization、Cookie 或自建网关。仅接受原有 Origin。POST 原聊天 JSON（`stream:true`，≤256 KiB）；提交后或仍在执行时返回 `202 {"status":"pending"}`。断网时用同一 token 重投，首次创建的请求生效；GET 完成后直接读取 SSE/JSON 原始字节（≤720 KiB）、Content-Type、X-EWG-Upstream。DELETE 终止未完成任务，返回 204；不是清除历史接口。未知 404，已终止 410，推理失败 502。每 IP 每分钟创建 20 次、查询与取消合计 180 次，Cloudflare 按边缘位置近似计数。
+
+`AI_TASKS` 绑定 `ewg-ai-tasks`（类 `AiTasks`），实例 ID 是 token 文本的 SHA-256。Workflow 保留聊天输入和结果，成功/失败保留期配置为一天；过期后不能依赖幂等性。自动重试为零，原代理内部的候选切换与短暂过载处理不变。不启用请求头采集。任务只读已有 `BIGMODEL_API_KEY`、`BIGMODEL_API_KEY_2`（固定 GLM-4.7-Flash）、`ENABLE_KILO_FREE`（可选）、`OPENROUTER_API_KEY`、`OPENROUTER_API_KEY_2`（固定 Gemma :free）；忽略模型覆盖和本地代理。发布前复核免费定价、至少一条可用线路、Workflow 配额与 `TASK_CREATE`、`TASK_READ` 的限流 namespace 未被占用。
+
+本地验证（仓库根目录，Node 24；仅替换出站上游，不用线上密钥）：
+
+```sh
+npx --yes wrangler@4.173.1 deploy --cwd cloudflare/ai-proxy --dry-run --outdir .wrangler/task-test
+npx --yes -p wrangler@4.173.1 -c 'node scripts/test_cloud_tasks.mjs'
+node --test scripts/test_ai_proxy*.mjs
+```
+
+仅在明确批准发布后，在本目录执行以下命令。首次 deploy 按配置自动创建 Workflow，无独立 `workflows create`；先记录原版本 ID，保留控制台变量与已有 secrets。
+
+```sh
+npx wrangler@4.173.1 deployments list
+npx wrangler@4.173.1 deploy --keep-vars
+npx wrangler@4.173.1 workflows describe ewg-ai-tasks
+```
+
+回滚先让客户端停发新任务，恢复 `/v1/chat/completions`，在途任务查完或取消；若要回退 Worker，再执行 `npx wrangler@4.173.1 rollback <原版本ID>`。不要删除 Workflow；删除会同时丢失实例。
+
 ## Kilo 免 Key 备用线路（默认关闭）
 
 启用 `ENABLE_KILO_FREE=1` 后，智谱未成功时依次尝试 `reflection/beam-free` 和 `nvidia/nemotron-3.5-super-vl:free` 两个固定免费 id，再回到原有备用链。2026-11-21 原 `dots-studio/dots-3-note-preview:free`、`baidu/ernie-5.5-flash-preview:free` 已在网关 404，换成同网关实测 200 的两个 id。Kilo 不接收浏览器鉴权头；每个模型最多等 6 秒获得有效正文，并受整条链 25 秒预算约束；一旦开始转发响应，不拼接另一模型的流。
