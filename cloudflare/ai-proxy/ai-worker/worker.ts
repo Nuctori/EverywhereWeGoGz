@@ -305,7 +305,9 @@ async function runProxy(request: Request, env: Record<string, string>, incomingB
       candidates.push({ label: 'aihorde', url: 'https://oai.aihorde.net/v1/chat/completions', model: hordeModel,
         payload: { ...kiloBody, horde: { availability_mode: 'fail_fast', context_fit: 'reject', trusted_workers: true } }, timeout: 5500 });
     }
-    const deadline = Date.now() + HEADER_BUDGET_MS;
+    // A submitted background turn can wait for long-context prefill. Preserve
+    // the short failover window only for interactive synchronous clients.
+    const deadline = Date.now() + (task ? 65_000 : HEADER_BUDGET_MS);
     const failures: string[] = [];
     let retryIn = Infinity;
     let attempted = false;
@@ -332,7 +334,8 @@ async function runProxy(request: Request, env: Record<string, string>, incomingB
       let timer: ReturnType<typeof setTimeout> | undefined;
       const arm = () => {
         clearTimeout(timer);
-        timer = setTimeout(() => controller.abort(), Math.max(0, Math.min(item.timeout, deadline - Date.now())));
+        const firstByteMs = task && item.label.startsWith('bigmodel') ? 45_000 : item.timeout;
+        timer = setTimeout(() => controller.abort(), Math.max(0, Math.min(firstByteMs, deadline - Date.now())));
       };
       arm();
       let status = 'unavailable';

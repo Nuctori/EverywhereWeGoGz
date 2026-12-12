@@ -25,6 +25,7 @@ const mf = new Miniflare(convertV4MiniflareOptions({
     const payload = await req.json();
     const key = payload.messages[0].content;
     calls.push({ key, url: req.url, model: payload.model, auth: req.headers.get('Authorization'), task: req.headers.has('X-Task-Token') });
+    if (key === 'slow-start') await delay(8500);
     if (key === 'hold') await gate.promise;
     if (key === 'cancel') await stop.promise;
     if (key === 'fail') return new Response('private detail', { status: 400 });
@@ -86,6 +87,10 @@ try {
   assert.equal(await (await send(a)).text(), sse);
   assert.deepEqual(calls.map(x => x.key), ['hold', 'json']);
   console.log('PASS disconnect, duplicate pending/complete, isolation, SSE + JSON byte replay');
+  const slow = token();
+  assert.equal((await send(slow, 'POST', chat('slow-start'))).status, 202);
+  await delay(8800);
+  assert.equal((await poll(slow)).status, 200, 'background inference should tolerate a slow first byte');
   assert.equal((await send(c, 'POST', chat('cancel'))).status, 202);
   for (let n = 0; !calls.some(x => x.key === 'cancel') && n < 50; n++) await delay(100);
   assert.equal((await send(c, 'DELETE')).status, 204);
