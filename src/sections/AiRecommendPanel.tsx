@@ -61,7 +61,7 @@ import type { PendingAiRequest, StoredAiProgress } from '@/lib/ai-chat-storage';
 import { cn, DATA_VERSION } from '@/lib/utils';
 import { cancelAiTask, createTaskToken, fetchAiTask } from '@/lib/ai-task-client';
 import { Input } from '@/components/ui/input';
-import { useIsMobile } from '@/hooks/use-mobile';
+import { isMobileViewport, useIsMobile } from '@/hooks/use-mobile';
 import type { AiSearchRequest } from '@/App';
 
 function cancelRanking(context: PendingAiRequest | null) {
@@ -731,7 +731,7 @@ export function AiRecommendPanel({
         aiConfig,
         // Persist the capability before the first POST. The chat schema already
         // binds this checkpoint to the current turn and catalogue version.
-        fetchRankingTask: (isMobile || context.cloudTask || navigator.maxTouchPoints > 0) && DATA_VERSION
+        fetchRankingTask: (context.cloudTask || isMobileViewport() || navigator.maxTouchPoints > 0) && DATA_VERSION
           ? async (body, signal) => {
               const task = context.cloudTask ??= { token: createTaskToken(), accepted: false };
               persistRequest(prompt);
@@ -963,7 +963,6 @@ export function AiRecommendPanel({
   }, [
     activeFilters,
     aiConfig,
-    isMobile,
     conversationId,
     loading,
     messages,
