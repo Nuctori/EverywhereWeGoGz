@@ -443,6 +443,7 @@ export const storedAiProviderConfigSchema = z.object({
 });
 
 export const pendingAiRequestSchema = z.object({
+  cloudTask: z.object({ token: z.string().regex(/^[a-f0-9]{64}$/), accepted: z.boolean() }).optional(),
   turnId: z.string().min(1),
   prompt: z.string().min(1),
   activeFilters: z.object({

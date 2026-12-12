@@ -80,6 +80,8 @@ jobs:
           npm run test:ai-request-lifecycle
           npm run test:ai-preparation-reuse
           npm run test:ai-chat-storage-roundtrip
+          node --test scripts/test_ai_task_client.mjs
+          node --no-warnings --experimental-strip-types --loader ./scripts/ts-alias-loader.mjs scripts/test_ai_task_pipeline.mjs
           npm run test:destination-aliases
           npm run test:bus-journey
           npm run test:bus-heatmap
@@ -96,7 +98,7 @@ jobs:
           # cloudflare/ai-proxy（wrangler secret put 修改 key，deploy.yml 不再持有任何 key）。
           VITE_AI_DEFAULT_BASE_URL: https://ai.114124.xyz/v1
           VITE_AI_DEFAULT_MODEL: GLM-4.7-Flash
-          VITE_AI_DEFAULT_API_KEY: ewg-proxy（非机密占位，Worker 只校验 Origin）
+          VITE_AI_DEFAULT_API_KEY: ewg-proxy # 非机密占位；后台任务不发送 Authorization
 
       - name: Verify user paths against built artifact
         run: |

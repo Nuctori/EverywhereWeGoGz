@@ -59,9 +59,18 @@ import {
 } from '@/lib/ai-chat-storage';
 import type { PendingAiRequest, StoredAiProgress } from '@/lib/ai-chat-storage';
 import { cn, DATA_VERSION } from '@/lib/utils';
+import { cancelAiTask, createTaskToken, fetchAiTask } from '@/lib/ai-task-client';
 import { Input } from '@/components/ui/input';
 import { useIsMobile } from '@/hooks/use-mobile';
 import type { AiSearchRequest } from '@/App';
+
+function cancelRanking(context: PendingAiRequest | null) {
+  if (!context?.cloudTask) return;
+  const { token } = context.cloudTask;
+  delete context.cloudTask;
+  // Explicit user actions only. Page hide / unmount merely detach the observer.
+  void cancelAiTask(token).catch(() => { /* best effort when offline */ });
+}
 
 interface AiRecommendPanelProps {
   tours: AiRecommendationCandidate[];
@@ -513,6 +522,7 @@ export function AiRecommendPanel({
 
   useEffect(() => {
     if (clearVersion === 0) return;
+    cancelRanking(pendingContextRef.current);
     setMobileOpen(false);
 
     requestVersionRef.current += 1;
@@ -591,6 +601,7 @@ export function AiRecommendPanel({
       previousResult: !resuming && preserveResult && result?.status?.mode === 'ai' ? result : null,
       checkpoint: options?.displayedBase ?? null, recoveryState: 'running',
     };
+    if (!resuming) cancelRanking(pendingContextRef.current);
     pendingContextRef.current = context;
     context.recoveryState = 'running';
     // 新的一轮不复用上一轮分类头；本轮结果就绪后会覆盖这份暂存。
@@ -718,6 +729,26 @@ export function AiRecommendPanel({
         activeFilters: context.activeFilters,
         searchQuery: context.searchQuery,
         aiConfig,
+        // Persist the capability before the first POST. The chat schema already
+        // binds this checkpoint to the current turn and catalogue version.
+        fetchRankingTask: (isMobile || context.cloudTask || navigator.maxTouchPoints > 0) && DATA_VERSION
+          ? async (body, signal) => {
+              const task = context.cloudTask ??= { token: createTaskToken(), accepted: false };
+              persistRequest(prompt);
+              const response = await fetchAiTask(task.token, body, signal, () => {
+                if (requestVersionRef.current !== requestVersion || signal.aborted || context.cloudTask !== task) return;
+                task.accepted = true;
+                persistRequest(prompt);
+                setProgressState({ stage: 'ranking', progress: 82, label: '云端正在生成推荐',
+                  detail: '现在可以锁屏或切换应用，回来后将自动读取结果。' });
+              }, task.accepted);
+              // Terminal workflow failures must not pin every manual retry to a dead instance.
+              if ([404, 410, 502].includes(response.status) && !signal.aborted && context.cloudTask === task) {
+                delete context.cloudTask;
+                persistRequest(prompt);
+              }
+              return response;
+            } : undefined,
         preferenceMemory: context.preferenceMemory,
         previousResult: context.previousResult,
         resumeCheckpoint: resuming ? context.checkpoint : null,
@@ -836,9 +867,8 @@ export function AiRecommendPanel({
         // 只是可恢复的中断，不是接口坏了。回到前台自动续跑，而不是让用户
         // 看到"AI 接口不可用"——锁一次屏就判死，比慢更伤人。
         // 只有传输层失败才走这条；502/429 等仍按接口失败如实展示。
-        const interruptedInBackground = sawHidden
-          && navigator.onLine
-          && isTransientTransportFailure(nextResult.status?.detail);
+        const interruptedInBackground = sawHidden && navigator.onLine
+          && (context.cloudTask?.accepted || isTransientTransportFailure(nextResult.status?.detail));
         if (interruptedInBackground) {
           backgroundInterrupted = true;
           context.recoveryState = 'background';
@@ -910,7 +940,7 @@ export function AiRecommendPanel({
         // 切后台/锁屏是移动端最常见的打断来源，原因要跟着状态一起留下来：
         // 否则回到前台只会看到一句“查找未完成”，分不清是被系统打断还是接口失败。
         const pauseReason = {
-          label: context.recoveryState === 'offline' ? '网络断开，本轮已保留' : '生成推荐被中断（切到后台或锁屏）',
+          label: context.cloudTask?.accepted ? '云端任务已提交' : context.recoveryState === 'offline' ? '网络断开，本轮已保留' : '生成推荐被中断（切到后台或锁屏）',
           detail: context.recoveryState === 'offline'
             ? '已保留现有内容，等待网络恢复。'
             // 后台中断会在回到前台时补满额度；当前额度是否用光不影响
@@ -933,6 +963,7 @@ export function AiRecommendPanel({
   }, [
     activeFilters,
     aiConfig,
+    isMobile,
     conversationId,
     loading,
     messages,
@@ -1011,7 +1042,9 @@ export function AiRecommendPanel({
     const recovery = pendingContextRef.current?.recoveryState;
     if (recovery === 'failed' || recovery === 'paused') return;
     const remote = readStoredAiProgress();
-    if (remote?.running && remote.ownerId !== tabIdRef.current) return;
+    // On a hard reload the previous tab may still have a live heartbeat.
+    // Joining the same token is idempotent, unlike starting a fresh model call.
+    if (remote?.running && remote.ownerId !== tabIdRef.current && !pendingContextRef.current?.cloudTask) return;
     autoResumeRemainingRef.current -= 1;
     const state = readStoredAiChatState();
     saveStoredAiChatState({ ...state, pendingPrompt: interruptedPrompt, autoResumeRemaining: autoResumeRemainingRef.current }, MAX_PERSISTED_MESSAGES);
@@ -1019,6 +1052,7 @@ export function AiRecommendPanel({
   }, [textSearchActive, interruptedPrompt, loading, toursReady, resumeTick, networkOnline, submitPrompt]);
 
   const clearConversation = () => {
+    cancelRanking(pendingContextRef.current);
     setMobileOpen(false);
     requestVersionRef.current += 1;
     // 真正掐断在途请求：只重置 React 状态的话，fetch 会一路跑到超时，
@@ -1282,7 +1316,7 @@ export function AiRecommendPanel({
               <Button type="button" className="h-11 rounded-full px-3 text-xs" onClick={onFocusResults}>{progressState?.previewKind === 'candidates' ? '查看候选' : `先看 ${progressState?.partialItems?.length} 条`}</Button>
             )}
             {loading && (
-              <Button type="button" variant="ghost" className="h-11 rounded-full px-3 text-xs" onClick={() => requestAbortRef.current?.abort()}>停止完善</Button>
+              <Button type="button" variant="ghost" className="h-11 rounded-full px-3 text-xs" onClick={() => { cancelRanking(pendingContextRef.current); requestAbortRef.current?.abort(); }}>停止完善</Button>
             )}
             {hasResult && (
               <Button

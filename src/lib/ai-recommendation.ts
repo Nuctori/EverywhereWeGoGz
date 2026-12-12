@@ -7922,7 +7922,7 @@ async function consumeWithFetchTimeout<T>(
   init: RequestInit | undefined,
   timeoutMs: number,
   consume: (response: Response) => Promise<T>,
-  options?: { headerTimeoutMs?: number; label?: string },
+  options?: { headerTimeoutMs?: number; label?: string; task?: (signal: AbortSignal) => Promise<Response> },
 ): Promise<T> {
   const controller = new AbortController();
   const upstreamSignal = init?.signal;
@@ -7946,7 +7946,9 @@ async function consumeWithFetchTimeout<T>(
     }, headerTimeoutMs)
     : null;
   try {
-    const response = await fetch(input, { ...init, signal: controller.signal });
+    const response = options?.task
+      ? await options.task(controller.signal)
+      : await fetch(input, { ...init, signal: controller.signal });
     if (headerTimerId) globalThis.clearTimeout(headerTimerId);
     const result = await consume(response);
     if (controller.signal.aborted) throw new DOMException('AI request aborted', 'AbortError');
@@ -8967,6 +8969,7 @@ async function callSingleAiProvider(params: {
   liteMessages?: ReturnType<typeof buildLiteAiMessages>;
   maxTokens?: number;
   liteMaxTokens?: number;
+  fetchRankingTask?: AiRecommendationRequest['fetchRankingTask'];
   qualityCheck?: (response: unknown, config: AiProviderConfig) => string | null;
   signal?: AbortSignal;
   // 期望的响应 schema：recommendation（默认，须含 items）| search-plan（检索规划，须含 queries）。
@@ -9087,13 +9090,17 @@ async function callSingleAiProvider(params: {
           return { parsed, reasoningText, usage, model: config.model };
         },
         {
-          headerTimeoutMs: getProviderHeaderTimeoutMs(config, params.timeoutMs),
+          // A task has its own per-request timeout. The overall turn deadline still applies.
+          headerTimeoutMs: params.fetchRankingTask ? undefined : getProviderHeaderTimeoutMs(config, params.timeoutMs),
+          task: params.fetchRankingTask && ((signal) => params.fetchRankingTask!(requestBody, signal)),
           label: config.model,
         },
       );
     } catch (error) {
       if (params.signal?.aborted) throw new DOMException('AI request cancelled', 'AbortError');
       providerLastError = normalizeAiProviderError(error, config);
+      // A durable result is immutable. Replaying it with a larger token budget cannot fix it.
+      if (params.fetchRankingTask) break;
       if (providerLastError.message.includes('tokens_seen')) {
         // 升压不能受 attempt 限制：第二、三次尝试发的必须是更大的预算。
         shouldRetry = tokenEscalations < 2 && streaming;
@@ -9239,6 +9246,7 @@ async function callAiApiWithinBudget(params: {
   liteMessages?: ReturnType<typeof buildLiteAiMessages>;
   maxTokens?: number;
   liteMaxTokens?: number;
+  fetchRankingTask?: AiRecommendationRequest['fetchRankingTask'];
   qualityCheck?: (response: unknown, config: AiProviderConfig) => string | null;
   schema?: 'recommendation' | 'search-plan';
   // 仅 GLM 主力供应商（SSE 流式路径）触发；竞速/兜底的整包路径不会回调。
@@ -9250,6 +9258,9 @@ async function callAiApiWithinBudget(params: {
   // 外部取消信号（用户点取消 / 组件卸载）：真正掐断底层 fetch。
   signal?: AbortSignal;
 }) {
+  // Keep the capability out of all fallback providers, including direct browser requests.
+  const { fetchRankingTask, ...ordinary } = params;
+  params = ordinary;
   const providerErrors: string[] = [];
   const foregroundConfigs = params.configs.filter((config) => !isPaidFallbackProvider(config));
   const fallbackConfigs = params.configs.filter(isPaidFallbackProvider);
@@ -9272,6 +9283,14 @@ async function callAiApiWithinBudget(params: {
   for (const config of thinkingConfigs) {
     abortIfCancelled();
     try {
+      if (fetchRankingTask && config === params.configs[0]) {
+        try {
+          return await callSingleAiProvider({ ...params, config, fetchRankingTask });
+        } catch (error) {
+          if (!(error instanceof Error && error.name === 'AiTaskUnsupportedError')) throw error;
+          abortIfCancelled(); // Server rollback: only an explicit unsupported response permits synchronous reissue.
+        }
+      }
       return await callSingleAiProvider({ ...params, config });
     } catch (error) {
       providerErrors.push(
@@ -9665,6 +9684,7 @@ async function requestAiRecommendationsWithinBudget({
   resumeCheckpoint,
   resumeInterrupted,
   resumePreparation,
+  fetchRankingTask,
   onPreparationReady,
   onBaseResult,
   onProgress,
@@ -10320,8 +10340,14 @@ async function requestAiRecommendationsWithinBudget({
     // 免费额度有并发限制，两路 × 最多 3 次重试 = 最多 6 个在途请求，
     // 手机上必撞 429 并反复 4s 退避，表现为"一直转圈"。
     // 用稳定性换 14 秒不划算，且用户在第 2 秒就已看到内容，回退单路。
+    // Only the deployed public placeholder and exact default endpoint are eligible.
+    // Never promote a custom slot (even the same URL), classifier or reason upgrade.
+    const builtInRanking = configs[0]?.baseUrl === 'https://ai.114124.xyz/v1'
+      && configs[0].apiKey === 'ewg-proxy' && configs[0].model === 'GLM-4.7-Flash'
+      && !Object.values(aiConfig ?? {}).some(Boolean) && !Object.values(readStoredAiConfig()).some(Boolean);
     let aiCall = await callAiApi({
       configs,
+      fetchRankingTask: builtInRanking ? fetchRankingTask : undefined,
       messages: aiMessages,
       liteMessages: buildLiteAiMessages({
         userText: effectiveUserText,

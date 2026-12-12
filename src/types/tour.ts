@@ -526,6 +526,8 @@ export interface AiRecommendationPreparation {
 }
 
 export interface AiRecommendationRequest {
+  /** Only the built-in final ranking can detach; the transport never receives headers or credentials. */
+  fetchRankingTask?: (body: string, signal: AbortSignal) => Promise<Response>;
   /** Optional caller deadline; omitted for progressive enrichment. Provider timeouts still apply. */
   timeoutMs?: number;
   conversationId: string;

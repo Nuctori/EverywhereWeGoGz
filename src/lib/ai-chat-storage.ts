@@ -13,6 +13,7 @@ export const AI_CHAT_STORAGE_KEY = 'travel-ai-chat-state-v2';
 // Only checkpoint belongs to turnId. result remains independently readable and
 // previousResult is conversation context, never a same-turn checkpoint.
 export interface PendingAiRequest {
+  cloudTask?: { token: string; accepted: boolean };
   turnId: string;
   prompt: string;
   activeFilters: FilterState;
