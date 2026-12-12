@@ -8,7 +8,7 @@ OpenRouter :free），按序重试，带 Origin 白名单 + 每 IP 限速。
 
 `https://ai.114124.xyz/v1/tasks`：每个任务在客户端用安全随机源生成 32 字节，转为 64 位小写 hex，每次仅通过 `X-Task-Token` 发送。不可放进 URL、日志或聊天正文；不用 Authorization、Cookie 或自建网关。仅接受原有 Origin。POST 原聊天 JSON（`stream:true`，≤256 KiB）；提交后或仍在执行时返回 `202 {"status":"pending"}`。断网时用同一 token 重投，首次创建的请求生效；GET 完成后直接读取 SSE/JSON 原始字节（≤720 KiB）、Content-Type、X-EWG-Upstream。DELETE 终止未完成任务，返回 204；不是清除历史接口。未知 404，已终止 410，推理失败 502。每 IP 每分钟创建 20 次、查询与取消合计 180 次，Cloudflare 按边缘位置近似计数。
 
-`AI_TASKS` 绑定 `ewg-ai-tasks`（类 `AiTasks`），实例 ID 是 token 文本的 SHA-256。Workflow 保留聊天输入和结果，成功/失败保留期配置为一天；过期后不能依赖幂等性。自动重试为零，原代理内部的候选切换与短暂过载处理不变。不启用请求头采集。任务只读已有 `BIGMODEL_API_KEY`、`BIGMODEL_API_KEY_2`（固定 GLM-4.7-Flash）、`ENABLE_KILO_FREE`（可选）、`OPENROUTER_API_KEY`、`OPENROUTER_API_KEY_2`（固定 Gemma :free）；忽略模型覆盖和本地代理。发布前复核免费定价、至少一条可用线路、Workflow 配额与 `TASK_CREATE`、`TASK_READ` 的限流 namespace 未被占用。
+`AI_TASKS` 绑定 `ewg-ai-tasks`（类 `AiTasks`），实例 ID 是 token 文本的 SHA-256。Workflow 保留聊天输入和结果，成功/失败保留期配置为一天；过期后不能依赖幂等性。自动重试为零，原代理内部的候选切换与短暂过载处理不变。不启用请求头采集。任务只读已有 `BIGMODEL_API_KEY`、`BIGMODEL_API_KEY_2`（固定 GLM-4.7-Flash）、`ENABLE_KILO_FREE`（可选）、`OPENROUTER_API_KEY`、`OPENROUTER_API_KEY_2`（固定 Gemma :free 与 openrouter/free）、`ENABLE_OVH_ANONYMOUS`；忽略模型覆盖和本地代理。发布前复核免费定价、至少一条可用线路、Workflow 配额与 `TASK_CREATE`、`TASK_READ` 的限流 namespace 未被占用。
 
 本地验证（仓库根目录，Node 24；仅替换出站上游，不用线上密钥）：
 
@@ -28,11 +28,13 @@ npx wrangler@4.173.1 workflows describe ewg-ai-tasks
 
 回滚先让客户端停发新任务，恢复 `/v1/chat/completions`，在途任务查完或取消；若要回退 Worker，再执行 `npx wrangler@4.173.1 rollback <原版本ID>`。不要删除 Workflow；删除会同时丢失实例。
 
-## Kilo 免 Key 备用线路（默认关闭）
+## 免费池与配额（2026-12-13）
 
-启用 `ENABLE_KILO_FREE=1` 后，智谱未成功时依次尝试 `reflection/beam-free` 和 `nvidia/nemotron-3.5-super-vl:free` 两个固定免费 id，再回到原有备用链。2026-11-21 原 `dots-studio/dots-3-note-preview:free`、`baidu/ernie-5.5-flash-preview:free` 已在网关 404，换成同网关实测 200 的两个 id。Kilo 不接收浏览器鉴权头；每个模型最多等 6 秒获得有效正文，并受整条链 25 秒预算约束；一旦开始转发响应，不拼接另一模型的流。
-
-仅在实际 Worker 出口验证中文需求解析、完整排序流和故障切换后开启。这两个模型共享 Kilo 网关和出口限额，并非两个独立供应商。移除开关或设为 `0` 可恢复旧链。Kilo 免费池轮换很快，`/api/gateway/models` 里标 `:free` 的 id 才可用。
+- 智谱 GLM-4.7-Flash 仍优先。同步请求保留现有 Z.AI 与硅基流动配置，后台任务不继承这两家或付费模型覆盖。
+- `ENABLE_KILO_FREE=1` 启用 `nvidia/nemotron-3.5-super-vl:free`。移除已不在目录中的 `reflection/beam-free`。匿名授权与配额见 https://kilo.ai/docs/gateway/usage-and-billing 。
+- OpenRouter 默认 Gemma 26B，失败时尝试 Gemma 31B `:free` 和 `openrouter/free`（模型由平台选择）。只有默认配置启用多模型；429 直接跳过整组，不换 Key。免费路由可能由不同服务商处理，见 https://openrouter.ai/docs/guides/routing/routers/free-router 。
+- `ENABLE_OVH_ANONYMOUS=1` 单独启用 OVHcloud `Qwen3.8-27B`，仅匿名访问，不发送鉴权或 `thinking`，不联动其他匿名服务；配置 `0` 关闭。限额每 IP 每模型 2 RPM，见 https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-capabilities 。
+- 本轮通过 Worker 合成中文 JSON 流式检查：Gemma 31B、OpenRouter 免费路由、OVH。Z.AI 和 Kilo Auto 超时，硅基 402，均未扩大范围。没有启用 Workers AI、自动升级或额外账户。可用性随时变化，短请求成功不保证长推荐成功。
 
 ## 新增免费线路（默认关闭）
 
@@ -61,7 +63,7 @@ npx wrangler@4.173.1 workflows describe ewg-ai-tasks
 
 每个 Worker 实例按上游候选和 JSON/SSE 模式记录冷却；失败后跳过，冷却到期只放行一条真实请求试探。429/503 有有效 `Retry-After` 时按它冷却，默认 30 秒。所有候选暂不可用且本次未发上游请求时，返回 503 和 `Retry-After`。已转发的响应不会与其他上游拼接。
 
-通过 Worker 实时日志查看 `ai_upstream` 的跳过、试探、首个有效正文判定和耗时；不记录用户正文或 Key。流式成功仅代表已出现有效正文，不代表后续流完整。明确的 Kilo 全网关限流跨两个模型和 JSON/SSE 共享冷却；其他 429 只影响当前上游与模式。健康状态不会跨实例共享，且没有定时探测。
+通过 Worker 实时日志查看 `ai_upstream` 的跳过、试探、首个有效正文判定和耗时；不记录用户正文或 Key。流式成功仅代表已出现有效正文，不代表后续流完整。429 和带密钥的 402 按供应商共享冷却，覆盖不同密钥、模型、JSON/SSE 和任务入口；503 等可用性故障仍隔离。智谱无 Retry-After 的 1305 过载仅在原密钥上短暂退避一次。健康状态不会跨实例共享，且没有定时探测。
 
 ## 日志与排障
 

@@ -24,6 +24,13 @@ const HEADER_BUDGET_MS = 25_000;
 type Health = { until: number; probing: boolean };
 const upstreamHealth = new Map<string, Health>();
 
+function recordCooldown(key: string, delayMs: number) {
+  const until = Date.now() + delayMs;
+  const current = upstreamHealth.get(key);
+  if (current) current.until = Math.max(current.until, until);
+  else upstreamHealth.set(key, { until, probing: false });
+}
+
 function retryAfterMs(value: string | null, now: number): number {
   if (!value) return DEFAULT_COOLDOWN_MS;
   const v = value.trim();
@@ -54,9 +61,8 @@ const UPSTREAM_HOSTS = new Set([
   // 第二候选，被拦就按普通失败冷却自动摘除，不影响其它线路。
   'api.z.ai',
 ]);
-// 2026-11-21 实测：dots / ernie 在 Kilo 网关已 404（旧 id 下架），下列两个仍 200。
+// Only retain anonymous free models still listed by Kilo.
 const KILO_FREE_MODELS = [
-  ['beam', 'reflection/beam-free'],
   ['nemotron-vl', 'nvidia/nemotron-3.5-super-vl:free'],
 ] as const;
 
@@ -202,6 +208,7 @@ export function runFreeTask(env: Record<string, string>, incomingBody: unknown) 
     BIGMODEL_API_KEY: env.BIGMODEL_API_KEY,
     BIGMODEL_API_KEY_2: env.BIGMODEL_API_KEY_2,
     ENABLE_KILO_FREE: env.ENABLE_KILO_FREE,
+    ENABLE_OVH_ANONYMOUS: env.ENABLE_OVH_ANONYMOUS,
     OPENROUTER_API_KEY: env.OPENROUTER_API_KEY,
     OPENROUTER_API_KEY_2: env.OPENROUTER_API_KEY_2,
   }, incomingBody, Date.now(), '', undefined, true);
@@ -254,6 +261,14 @@ async function runProxy(request: Request, env: Record<string, string>, incomingB
     const openRouterModel = (env.OPENROUTER_MODEL || 'google/gemma-4-26b-a4b-it:free').trim();
     if (openRouterModel.endsWith(':free')) addKeys('openrouter', 'https://openrouter.ai/api/v1/chat/completions', openRouterModel,
       [env.OPENROUTER_API_KEY, env.OPENROUTER_API_KEY_2], standard);
+    // Alternate models improve coverage on delisting or invalid output, not quota.
+    const routerKey = env.OPENROUTER_API_KEY || env.OPENROUTER_API_KEY_2;
+    if (routerKey && !env.OPENROUTER_MODEL) {
+      for (const [label, model] of [['gemma31', 'google/gemma-4-31b-it:free'], ['free', 'openrouter/free']]) {
+        candidates.push({ label: `openrouter:${label}`, key: routerKey, model,
+          url: 'https://openrouter.ai/api/v1/chat/completions', payload: standard, timeout: 8000 });
+      }
+    }
 
     // OpenCode Zen（默认关闭）。官方免费额度只对 OpenCode 客户端放行，2026-11-21 实测
     // 匿名调用被 429 FreeUsageLimitError 拦下，纯头部伪装不构成充分条件，只作尽力而为候选。
@@ -280,6 +295,11 @@ async function runProxy(request: Request, env: Record<string, string>, incomingB
         model: (env.OVH_MODEL || 'Qwen3.8-27B').trim(), payload: standard, timeout: 7000 });
     }
 
+    // This independent anonymous lane must not enable the other keyless providers.
+    if (env.ENABLE_OVH_ANONYMOUS === '1' && env.ENABLE_EXTRA_KEYLESS !== '1') {
+      candidates.push({ label: 'ovh', url: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions',
+        model: 'Qwen3.8-27B', payload: standard, timeout: 9000 });
+    }
     const mode = forwarded.stream === true ? 'sse' : 'json';
     // 本地兜底：默认排在公网免费线之后、AiHorde 之前（它走家庭出口 IP、用同一批 key）；
     // LOCAL_PROXY_FIRST=1 时改排到最前面——认定 429 是出口 IP 问题、要求先走家庭 IP 时用这个。
@@ -307,11 +327,14 @@ async function runProxy(request: Request, env: Record<string, string>, incomingB
     }
     // A submitted background turn can wait for long-context prefill. Preserve
     // the short failover window only for interactive synchronous clients.
-    const deadline = Date.now() + (task ? 65_000 : HEADER_BUDGET_MS);
+    const deadline = Date.now() + (task ? 85_000 : HEADER_BUDGET_MS);
     const failures: string[] = [];
     let retryIn = Infinity;
     let attempted = false;
+    const unavailableModels = new Set<string>();
     for (const item of candidates) {
+      const modelKey = `${item.url}:${item.model}`;
+      if (unavailableModels.has(modelKey)) continue;
       const started = Date.now();
       if (request.signal.aborted || started >= deadline) break;
       const id = `${task ? 'task:' : ''}${item.label}:${mode}`;
@@ -321,10 +344,13 @@ async function runProxy(request: Request, env: Record<string, string>, incomingB
         retryIn = Math.min(retryIn, prior.probing ? 1000 : prior.until - started);
         continue;
       }
-      const pool = item.label.startsWith('kilo:') ? upstreamHealth.get('kilo:gateway') : undefined;
+      // Account-wide limits survive switches of key, model, mode and task in this isolate.
+      const quota = item.label.split(/[:#]/, 1)[0];
+      const quotaKey = `quota:${quota}`;
+      const pool = upstreamHealth.get(quotaKey);
       if (pool && (pool.probing || pool.until > started)) {
         retryIn = Math.min(retryIn, pool.probing ? 1000 : pool.until - started);
-        console.info('ai_upstream', { upstream: 'kilo', mode, event: 'gateway_cooldown_skip' });
+        console.info('ai_upstream', { upstream: quota, mode, event: 'gateway_cooldown_skip' });
         continue;
       }
       if (prior) prior.probing = true;
@@ -373,6 +399,7 @@ async function runProxy(request: Request, env: Record<string, string>, incomingB
         }
         const type = result.headers.get('Content-Type') || '';
         status = String(result.status);
+        if (result.status === 404) unavailableModels.add(modelKey);
         const body = result.ok && /^(application\/json|text\/event-stream)\b/i.test(type)
           ? await readUsableBody(result, mode === 'sse', signal, arm) : null;
         if (body && !signal.aborted) {
@@ -380,7 +407,7 @@ async function runProxy(request: Request, env: Record<string, string>, incomingB
           shouldCool = false;
           // An older in-flight success may not erase a newer cooldown.
           if (prior?.probing && prior.until <= started && upstreamHealth.get(id) === prior) upstreamHealth.delete(id);
-          if (pool?.probing && pool.until <= started && upstreamHealth.get('kilo:gateway') === pool) upstreamHealth.delete('kilo:gateway');
+          if (pool?.probing && pool.until <= started && upstreamHealth.get(quotaKey) === pool) upstreamHealth.delete(quotaKey);
           console.info('ai_result', {
             ...requestFacts(request), status: result.status, upstream: item.label, mode,
             elapsedMs: Date.now() - requestStartedAt,
@@ -392,25 +419,14 @@ async function runProxy(request: Request, env: Record<string, string>, incomingB
         if (result.status === 429 || result.status === 503 || (result.status === 402 && item.label === 'pollinations')) {
           cooldown = retryAfterMs(result.headers.get('Retry-After'), Date.now());
         }
-        if (result.status === 429 && item.label.startsWith('kilo:') && result.body) {
-          const reader = result.body.getReader();
-          const cancel = () => { void reader.cancel().catch(() => {}); };
-          signal.addEventListener('abort', cancel, { once: true });
-          try {
-            const decoder = new TextDecoder();
-            let detail = '';
-            while (!signal.aborted && detail.length < 4096) {
-              const part = await reader.read();
-              if (part.done) {
-                const message = JSON.parse(detail + decoder.decode())?.error?.message;
-                gatewayLimited = /^Rate limit exceeded for free models\.?$/i.test(typeof message === 'string' ? message.trim() : '');
-                break;
-              }
-              detail += decoder.decode(part.value.subarray(0, 4096), { stream: true });
-            }
-          } catch { /* Unknown 429 scope: cool only this model and mode. */ }
-          finally { signal.removeEventListener('abort', cancel); cancel(); }
-        } else if (item.key && result.body && [401, 402, 403, 429].includes(result.status)) {
+        gatewayLimited = result.status === 429 || (result.status === 402 && Boolean(item.key));
+        // The quota is known at headers, even if the caller aborts while reading the body.
+        if (gatewayLimited) {
+          if (result.status === 402) cooldown = Math.max(CREDENTIAL_FAILURE_COOLDOWN_MS,
+            retryAfterMs(result.headers.get('Retry-After'), Date.now()));
+          recordCooldown(quotaKey, cooldown);
+        }
+        if (item.key && result.body && [401, 402, 403, 429].includes(result.status)) {
           // 只读带 key 的上游错误正文：分清「按 IP 限流」「账户欠费」「key 失效」。
           const detail = await readUpstreamError(result, signal);
           upstreamError = [detail.code ? `code=${detail.code}` : '', (detail.message || '').slice(0, 120)].filter(Boolean).join(' ');
@@ -432,13 +448,7 @@ async function runProxy(request: Request, env: Record<string, string>, incomingB
         console.info('ai_upstream', { upstream: item.label, mode, probe: Boolean(prior || pool), status, elapsedMs: Date.now() - started,
           ...(!task && upstreamError ? { upstreamError } : {}),
           event: request.signal.aborted ? 'cancelled' : accepted ? 'content_ok' : gatewayLimited ? 'gateway_rate_limited' : 'failed' });
-        if (shouldCool && !request.signal.aborted) {
-          const key = gatewayLimited ? 'kilo:gateway' : id;
-          const until = Date.now() + cooldown;
-          const current = upstreamHealth.get(key);
-          if (current) current.until = Math.max(current.until, until);
-          else upstreamHealth.set(key, { until, probing: false });
-        }
+        if (shouldCool && !gatewayLimited && !request.signal.aborted) recordCooldown(id, cooldown);
       }
       failures.push(`${item.label}: ${status}`);
     }
