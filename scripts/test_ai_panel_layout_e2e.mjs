@@ -45,6 +45,7 @@ try {
     await page.addInitScript(() => {
       const realFetch = window.fetch.bind(window);
       window.fetch = async (input, init) => {
+        if (String(input) === 'https://ai.114124.xyz/v1/tasks') return new Response(null, { status: 405 }); // synchronous fixture
         if (!String(input).includes('chat/completions')) return realFetch(input, init);
         const request = JSON.parse(init?.body || '{}');
         if (!JSON.stringify(request.messages).includes('rank_5detailed_10brief')) {

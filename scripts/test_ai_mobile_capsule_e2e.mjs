@@ -23,6 +23,7 @@ try {
     const realFetch = window.fetch.bind(window);
     window.fetch = async (input, init) => {
       const url = String(input);
+      if (String(input) === 'https://ai.114124.xyz/v1/tasks') return new Response(null, { status: 405 }); // synchronous fixture
       if (!url.includes('chat/completions')) return realFetch(input, init);
       const request = JSON.parse(init?.body || '{}');
       const prompt = JSON.stringify(request.messages);

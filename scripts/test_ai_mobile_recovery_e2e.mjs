@@ -42,6 +42,7 @@ async function fixture(entry, mode = 'partial') {
     return route.abort('blockedbyclient');
   });
   await context.addInitScript(({ initialMode }) => {
+    if (location.protocol === 'about:') return; // No storage on the detached blank document.
     window.__recoveryMode = sessionStorage.getItem('recovery-test-mode') || initialMode;
     window.__recoveryCalls = JSON.parse(sessionStorage.getItem('recovery-test-calls') || '[]');
     window.__setRecoveryMode = mode => {
@@ -62,8 +63,26 @@ async function fixture(entry, mode = 'partial') {
     const realFetch = window.fetch.bind(window);
     window.fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input.url || String(input);
-      if (!url.includes('chat/completions')) return realFetch(input, init);
-      const request = JSON.parse(init?.body || '{}');
+      let body = init?.body;
+      if (url === 'https://ai.114124.xyz/v1/tasks') {
+        // Legacy streaming fixtures exercise the synchronous rollback path. Never
+        // send a simulated task to the network guard (it looks like an outage).
+        if (initialMode !== 'cloud') return new Response(null, { status: 405 });
+        const headers = new Headers(init.headers);
+        const token = headers.get('X-Task-Token');
+        if (!/^[a-f0-9]{64}$/.test(token) || headers.has('Authorization')) return new Response(null, { status: 400 });
+        const saved = JSON.parse(sessionStorage.getItem('cloud-job') || 'null');
+        if (init.method === 'POST') {
+          sessionStorage.setItem('cloud-posts', String(Number(sessionStorage.getItem('cloud-posts')) + 1));
+          sessionStorage.setItem('cloud-job', JSON.stringify({ token, body }));
+          return new Response(null, { status: 202 });
+        }
+        if (!saved || token !== saved.token) return new Response(null, { status: 404 });
+        if (init.method !== 'GET') throw Error('detaching cancelled the job');
+        if (window.__recoveryMode !== 'complete') return new Response(null, { status: 202 });
+        body = saved.body;
+      } else if (!url.includes('chat/completions')) return realFetch(input, init);
+      const request = JSON.parse(body || '{}');
       const prompt = JSON.stringify(request.messages);
       const ranking = prompt.includes('rank_5detailed_10brief');
       // 首轮 8 条详细理由之后的补全请求：不是分类头，也不是排序，单独记录。
@@ -208,6 +227,19 @@ try {
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   origin = 'http://127.0.0.1:' + server.address().port;
   browser = await chromium.launch({ headless: true });
+  await run('cloud ranking survives page disposal without a second submit', 'cloud', async page => {
+    await search(page);
+    const before = await waitState(page, state => state.pendingContext?.cloudTask?.accepted);
+    await page.goto('about:blank');
+    await page.goto(origin + '/EverywhereWeGoGz/');
+    const resumed = await waitState(page, state => state.pendingContext?.recoveryState === 'running' && state.pendingContext.cloudTask?.accepted);
+    assert.equal(resumed.pendingContext.turnId, before.pendingContext.turnId);
+    assert.equal(resumed.pendingContext.cloudTask.token, before.pendingContext.cloudTask.token);
+    await page.evaluate(() => window.__setRecoveryMode('complete'));
+    const done = await waitState(page, state => state.result?.status?.mode === 'ai' && !state.pendingContext);
+    assert.equal(done.result.source, 'ai-api');
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('cloud-posts')), '1');
+  });
   await run('repeated lock/unlock keeps auto-advancing the same turn', 'partial', async (page, evidence) => {
     const prompt = '帮我挑一些线路';
     await search(page, prompt);

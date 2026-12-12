@@ -35,6 +35,7 @@ try {
     const realFetch = window.fetch.bind(window);
     window.fetch = async (input, init) => {
       const url = String(input);
+      if (String(input) === 'https://ai.114124.xyz/v1/tasks') return new Response(null, { status: 405 }); // synchronous fixture
       if (!url.includes('chat/completions')) return realFetch(input, init);
       const prompt = JSON.stringify(JSON.parse(init?.body || '{}').messages || []);
       // 前置的分类/规划调用：给最小合法 JSON，避免真实外网依赖。
