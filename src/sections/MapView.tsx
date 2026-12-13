@@ -333,6 +333,13 @@ function BusRoutePanel({
   const trimmedQuery = normalizeBusDestination(query);
   const [draftQuery, setDraftQuery] = useState(query);
   const composingQuery = useRef(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (resultsRef.current) resultsRef.current.scrollTop = 0;
+    if (selectedRoute) setCollapsed(false);
+  }, [trimmedQuery, selectedRoute, selectedOrigins, selectedDestinations]);
   const hasDraft = normalizeBusDestination(draftQuery) !== trimmedQuery;
   // 注意：文件顶部从 lucide-react 引入了 Map 图标，这里不能用 `new Map()`
   // （会解析成图标组件）。城市索引按 cityId 存成普通对象即可。
@@ -375,20 +382,20 @@ function BusRoutePanel({
   return (
     <aside
       className={expanded
-        ? 'absolute inset-x-3 bottom-3 z-[1001] flex max-h-[45%] flex-col overflow-hidden rounded-2xl border border-stone-200/90 bg-white/95 shadow-xl backdrop-blur sm:inset-x-auto sm:right-4 sm:top-4 sm:bottom-4 sm:w-[min(360px,38%)] sm:max-h-none'
+        ? `absolute inset-x-2 bottom-2 z-[1001] flex ${collapsed ? 'h-12' : 'h-[56%]'} flex-col overflow-hidden rounded-2xl border border-stone-200/90 bg-white shadow-xl sm:inset-x-auto sm:right-4 sm:top-4 sm:bottom-4 sm:h-auto sm:w-[min(360px,38%)]`
         : 'absolute inset-x-3 bottom-3 z-[1001] flex max-h-[72%] flex-col overflow-hidden rounded-2xl border border-stone-200/90 bg-white/95 shadow-xl backdrop-blur sm:bottom-4 sm:left-auto sm:right-4 sm:w-[min(280px,calc(100%_-_1.5rem))] sm:max-h-[calc(100%-2rem)]'}
       data-bus-panel
       aria-label={selectedRoute ? `站点巴士线路：${selectedRoute.destination.name}` : '站点巴士线路列表'}
     >
-      <div className="flex shrink-0 items-start justify-between gap-3 px-3 pb-2 pt-3">
+      <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-1 sm:items-start sm:pb-2 sm:pt-3">
         <div className="min-w-0">
-          <p className="text-[11px] font-medium uppercase tracking-[0.16em] text-sky-600">站点巴士</p>
+          <p className="hidden text-[11px] font-medium uppercase tracking-[0.16em] text-sky-600 sm:block">站点巴士</p>
           <h3 className="mt-0.5 truncate text-base font-semibold text-stone-950">
             {selectedRoute
               ? `${selectedOrigin?.name ?? '出发城市'} → ${selectedRoute.destination.name}`
               : prioritizeLines ? `${detailLines.length} 条出发线路` : `${routes.length} 条可达线路`}
           </h3>
-          <p className="mt-0.5 text-xs text-stone-500">
+          <p className="mt-0.5 hidden text-xs text-stone-500 sm:block">
             {selectedRoute
               ? `${selectedRoute.destination.stationCount} 个到达站 · ${selectedOrigin?.stations.length ?? 0} 个出发站`
               : `广东省内 ${routes.length - crossBorderCount} 条 · 跨境/跨省 ${crossBorderCount} 条`}
@@ -399,6 +406,12 @@ function BusRoutePanel({
             </span>
           )}
         </div>
+        {expanded && <div className="ml-auto flex shrink-0 gap-2 text-xs font-semibold text-sky-800 sm:hidden">
+          {!collapsed && !selectedRoute && <button type="button" aria-expanded={filtersOpen} className="min-h-10 px-1" onClick={() => setFiltersOpen(!filtersOpen)}>
+            {filtersOpen ? '完成' : selectedOrigins.length === 1 && !selectedDestinations.length ? `${selectedOrigins[0]}出发 ▾` : '城市筛选 ▾'}
+          </button>}
+          <button type="button" aria-expanded={!collapsed} className="min-h-10 px-1" onClick={() => { setCollapsed(!collapsed); setFiltersOpen(false); }}>{collapsed ? '展开线路' : '收起'}</button>
+        </div>}
         {selectedRoute && (
           <button
             type="button"
@@ -411,9 +424,13 @@ function BusRoutePanel({
         )}
       </div>
 
-      <form className="shrink-0 px-3 pb-2" role="search" onSubmit={(event) => {
+      <form className={`${collapsed || selectedRoute ? 'hidden sm:block' : ''} shrink-0 px-3 pb-2`} role="search" onSubmit={(event) => {
         event.preventDefault();
-        if (!composingQuery.current && hasDraft) onQueryChange(draftQuery.trim());
+        if (!composingQuery.current && hasDraft) {
+          setFiltersOpen(false);
+          event.currentTarget.querySelector('input')?.blur();
+          onQueryChange(draftQuery.trim());
+        }
       }}>
         <div className="flex gap-2">
           <label className="min-w-0 flex-1">
@@ -437,7 +454,7 @@ function BusRoutePanel({
                 }
               }}
               placeholder="筛选目的地 / 下车站，如 江门"
-              className="w-full rounded-full border border-stone-200 bg-white px-3 py-1.5 text-xs text-stone-800 placeholder:text-stone-400 focus:border-sky-300 focus:outline-none"
+              className="w-full rounded-full border border-stone-200 bg-white px-3 py-1.5 text-base text-stone-800 placeholder:text-stone-400 focus:border-sky-300 focus:outline-none sm:text-xs"
             />
           </label>
           <button type="submit" disabled={!hasDraft} className="shrink-0 rounded-full bg-sky-700 px-3 text-xs font-semibold text-white disabled:opacity-50">筛选</button>
@@ -445,6 +462,7 @@ function BusRoutePanel({
         {hasDraft && <p className="mt-1 text-[11px] text-stone-500">按回车或点筛选{trimmedQuery ? `；当前结果：${query}` : ''}</p>}
       </form>
 
+      <div className={`${filtersOpen && !selectedRoute ? 'min-h-0 flex-1 overflow-y-auto overscroll-contain' : 'hidden'} sm:contents`}>
       {originCities.length > 1 && (
         <div className="shrink-0 px-3 pb-2">
           <div className="flex items-center justify-between gap-2">
@@ -470,7 +488,7 @@ function BusRoutePanel({
               </button>
             </div>
           </div>
-          <div role="group" aria-label="出发地筛选" className="mt-1 flex max-h-28 flex-wrap gap-1 overflow-y-auto">
+          <div role="group" aria-label="出发地筛选" className="mt-1 flex flex-wrap gap-1 sm:max-h-28 sm:overflow-y-auto max-sm:[&>label]:min-h-9">
             {originCities.map((city) => {
               const checked = selectedOrigins.length === 0 || selectedOrigins.includes(city);
               return (
@@ -508,7 +526,7 @@ function BusRoutePanel({
               清除目的地筛选
             </button>
           )}
-          <div role="group" aria-label="目的地筛选" className="mt-1 flex max-h-24 flex-wrap gap-1 overflow-y-auto">
+          <div role="group" aria-label="目的地筛选" className="mt-1 flex flex-wrap gap-1 sm:max-h-24 sm:overflow-y-auto max-sm:[&>label]:min-h-9">
             {destinationCities.map((city) => (
               <label key={city} className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-stone-200 px-2 py-0.5 text-[11px] text-stone-700 has-checked:border-sky-300 has-checked:bg-sky-50">
                 <input type="checkbox" className="h-3 w-3 accent-sky-600" aria-label={`目的地 ${city}`}
@@ -520,8 +538,9 @@ function BusRoutePanel({
         </details>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-        {trimmedQuery ? (
+      </div>
+      <div ref={resultsRef} data-bus-results className={`${collapsed || (filtersOpen && !selectedRoute) ? 'hidden sm:block' : ''} min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3`}>
+        {trimmedQuery && !selectedRoute ? (
           <div className="space-y-3">
             {/* Keep query-keyed fallback state separate from the sibling query-keyed line list. */}
             {nearbyFallback && <div key="nearby-fallback-slot">{nearbyFallback}</div>}
@@ -625,7 +644,7 @@ function BusRoutePanel({
         )}
       </div>
 
-      <p className="shrink-0 border-t border-stone-100 px-3 py-2 text-[10px] leading-4 text-stone-400">
+      <p className="hidden shrink-0 border-t border-stone-100 px-3 py-2 text-[10px] leading-4 text-stone-400 sm:block">
         缩小时看线路分布，放大后看附近站点。连线为示意，非车辆轨迹。
         {crossBorderNames.length > 0 ? `跨省/跨境到达地：${crossBorderNames.join('、')}。` : ''}
         地图上：<span className="text-[#1dcc8c]">绿点=上车点</span>、<span className="text-[#ff754b]">橙点=下车点</span>；
@@ -973,7 +992,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     const map = mapRef.current;
     if (!map) return;
     // 旅行团和站点巴士是两个独立图层，可以同时开；只有各自的开关关掉时才不画。
-    if (!tourLayerEnabled) return;
+    if (!tourLayerEnabled || journeyOpen) return;
     const markers = L.layerGroup().addTo(map);
     const provider = MAP_TILE_PROVIDERS[Math.min(providerIndex, MAP_TILE_PROVIDERS.length - 1)];
     const viewportPlaces = provider.coordinateSystem === 'gcj02' ? visiblePlaces.filter(isWithinChinaCoverage) : visiblePlaces;
@@ -1068,7 +1087,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       map.off('zoomend moveend', renderMarkers);
       markers.remove();
     };
-  }, [busLayerEnabled, expanded, providerIndex, tourLayerEnabled, visiblePlaces]);
+  }, [busLayerEnabled, expanded, journeyOpen, providerIndex, tourLayerEnabled, visiblePlaces]);
 
   const busMapLayerRef = useRef<{ map: L.Map; layer: L.LayerGroup; stops: L.LayerGroup;
     geometry: WeakMap<BusLine, ReturnType<typeof buildBusLineGeometry>>;
@@ -1276,13 +1295,19 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       }
 
     };
-    map.on('moveend', render);
-    const panelObserver = panel && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(render) : null;
+    // Coalesce Leaflet's initial fit, panel observation and moveend into one geometry pass.
+    let frame = 0;
+    const scheduleRender = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); });
+    };
+    map.on('moveend', scheduleRender);
+    const panelObserver = panel && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleRender) : null;
     if (panel) panelObserver?.observe(panel);
-    render();
+    scheduleRender();
     return () => {
+      cancelAnimationFrame(frame);
       panelObserver?.disconnect();
-      map.off('moveend', render);
+      map.off('moveend', scheduleRender);
     };
     // 选中站点也要重画：只保留经过该站的线路。
   }, [busData, busLayerEnabled, expanded, focusedBusLine, hasCityFilter, journeyOpen, providerIndex, showHeatLegend, visibleBusLines, selectedStop, stopAssociations]);
@@ -1324,7 +1349,9 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     }
     const frame = requestAnimationFrame(() => {
       map.invalidateSize();
-      map.fitBounds(bounds, { paddingTopLeft: [32, 95], paddingBottomRight: [32, 24], maxZoom: 13, animate: false });
+      const phone = window.matchMedia('(max-width: 639px)').matches;
+      const panel = map.getContainer().parentElement?.querySelector<HTMLElement>('[data-bus-panel]');
+      map.fitBounds(bounds, { paddingTopLeft: [32, phone ? (journeyPreview ? 16 : 62) : 95], paddingBottomRight: [32, 24 + (phone ? panel?.offsetHeight ?? 0 : 0)], maxZoom: 13, animate: false });
     });
     return () => { cancelAnimationFrame(frame); layer.remove(); };
   }, [busLayerEnabled, expanded, journeyPreview, mapDestination, nearbyPreview, providerIndex, showMapDestination]);
@@ -1459,12 +1486,12 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   const mapSurface = (
     <div className={`relative overflow-hidden rounded-[22px] bg-[#f4f0e8] ${expanded ? (journeyOpen ? 'h-full' : 'h-full min-h-[280px]') : embedded ? 'h-[250px] sm:h-[280px]' : 'h-[280px] sm:h-[320px]'}`}>
       <div ref={mapElementRef} className="h-full w-full" aria-label="旅行目的地地图" />
-      <div className="absolute left-3 top-3 z-[1000] rounded-full border border-white/80 bg-white/90 px-3 py-1.5 text-xs font-medium text-stone-700 shadow-sm backdrop-blur">
+      <div className="absolute left-3 top-3 z-[1000] hidden rounded-full border border-white/80 bg-white/90 px-3 py-1.5 text-xs font-medium text-stone-700 shadow-sm backdrop-blur sm:block">
         滚轮缩放 · 放大后显示更细地点
       </div>
-      <div className="absolute left-3 top-12 z-[1000] flex flex-col items-start gap-1.5">
+      <div className={`absolute left-2 top-2 z-[1000] flex max-w-[calc(100%-1rem)] flex-col items-start gap-1.5 sm:left-3 sm:top-12 ${journeyOpen ? 'max-sm:hidden' : ''}`}>
         {/* 旅行团和站点巴士是同一张地图上的两个可选图层，可以同时打开 */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 max-sm:[&>button]:min-h-10">
           <button
             type="button"
             onClick={() => setTourLayerEnabled((current) => !current)}
@@ -1474,7 +1501,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
               : 'inline-flex items-center gap-1.5 rounded-full border border-white/80 bg-white/90 px-3 py-1.5 text-xs font-medium text-stone-700 shadow-sm backdrop-blur transition hover:border-orange-200 hover:text-orange-700'}
           >
             <MapPinned className="h-3.5 w-3.5" />
-            {tourLayerEnabled ? `旅行团 · ${visiblePlaces.length} 个点` : '显示旅行团'}
+            <span className="sm:hidden">旅行团</span><span className="hidden sm:inline">{tourLayerEnabled ? `旅行团 · ${visiblePlaces.length} 个点` : '显示旅行团'}</span>
           </button>
           <button
             type="button"
@@ -1485,7 +1512,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
               : 'inline-flex items-center gap-1.5 rounded-full border border-white/80 bg-white/90 px-3 py-1.5 text-xs font-medium text-stone-700 shadow-sm backdrop-blur transition hover:border-sky-200 hover:text-sky-700'}
           >
             <Bus className="h-3.5 w-3.5" />
-            {busLayerEnabled ? `站点巴士${busData ? ` · ${busData.routes.length} 条线路` : ''}` : '点亮巴士线路'}
+            {busLayerEnabled ? <>站点巴士<span className="hidden sm:inline">{busData ? ` · ${busData.routes.length} 条线路` : ''}</span></> : '点亮巴士线路'}
           </button>
         </div>
         {busLayerEnabled && <button type="button" ref={journeyTrigger} aria-expanded={journeyOpen} onClick={() => {
@@ -1495,7 +1522,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
           <Bus aria-hidden="true" className="h-3.5 w-3.5" /> 查路线
         </button>}
         {busLayerEnabled && (
-          <span className="rounded-full bg-white/85 px-2.5 py-1 text-[10px] leading-4 text-stone-500 shadow-sm backdrop-blur">
+          <span className="hidden rounded-full bg-white/85 px-2.5 py-1 text-[10px] leading-4 text-stone-500 shadow-sm backdrop-blur sm:block">
             {journeyPreview ? '实线为巴士段 · 虚线为自行衔接 · 非行车轨迹'
               : journeyOpen ? '选择一个方案后在地图查看'
               : focusedBusLine ? '已聚焦单条线路 · 关闭详情返回'
@@ -1588,7 +1615,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
         <BusLineDetails key={selectedBusLine.id} line={selectedBusLine} onClose={() => setSelectedBusLine(null)} />
       )}
       {tileError && (
-        <div className="absolute inset-0 z-[1002] flex items-center justify-center bg-[#f4f0e8]/95 p-6 text-center">
+        <div className="absolute inset-0 z-[900] flex items-center justify-center bg-[#f4f0e8]/95 p-6 text-center">
           <div className="max-w-xs">
             <MapPinned className="mx-auto h-8 w-8 text-orange-500" />
             <p className="mt-3 text-sm font-semibold text-stone-800">底图暂时无法连接</p>
@@ -1669,17 +1696,18 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   );
 
   const expandedDialog = expanded && (
-    <div className="fixed inset-0 z-[40] flex items-end justify-center bg-stone-950/35 p-0 backdrop-blur-[2px] sm:items-center sm:p-6" role="dialog" aria-modal="true" aria-labelledby="map-dialog-title">
-      <div className="flex h-[min(94dvh,820px)] w-full max-w-6xl flex-col overflow-hidden rounded-t-[24px] border border-stone-200 bg-white shadow-2xl sm:h-[min(90dvh,820px)] sm:rounded-[24px]">
-        <div className="flex shrink-0 items-center justify-between border-b border-stone-200/80 px-4 py-3.5 sm:px-6">
+    <div className="fixed inset-0 z-[60] flex items-end justify-center bg-stone-950/35 p-0 backdrop-blur-[2px] sm:items-center sm:p-6" role="dialog" aria-modal="true" aria-labelledby="map-dialog-title">
+      <div className="flex h-[100dvh] w-full max-w-6xl flex-col overflow-hidden border border-stone-200 bg-white shadow-2xl max-sm:pb-[env(safe-area-inset-bottom)] max-sm:pt-[env(safe-area-inset-top)] sm:h-[min(90dvh,820px)] sm:rounded-[24px]">
+        <div className="flex shrink-0 items-center justify-between border-b border-stone-200/80 px-4 py-1 sm:px-6 sm:py-3.5">
           <div>
-            <p className="text-[11px] font-medium uppercase tracking-[0.2em] text-orange-600">目的地地图</p>
-            <h2 id="map-dialog-title" className="mt-0.5 text-lg font-semibold text-stone-950">点地点，直接看对应旅行团</h2>
-            {providerIndex < MAP_TILE_PROVIDERS.length && <p className="mt-0.5 text-xs text-stone-400">底图：{MAP_TILE_PROVIDERS[providerIndex].label}</p>}
+            <p className="hidden text-[11px] font-medium uppercase tracking-[0.2em] text-orange-600 sm:block">目的地地图</p>
+            <h2 id="map-dialog-title" className="mt-0.5 font-semibold text-stone-950 sm:text-lg"><span className="sm:hidden">目的地地图</span><span className="hidden sm:inline">点地点，直接看对应旅行团</span></h2>
+            {providerIndex < MAP_TILE_PROVIDERS.length && <p className="mt-0.5 hidden text-xs text-stone-400 sm:block">底图：{MAP_TILE_PROVIDERS[providerIndex].label}</p>}
           </div>
+          {!journeyOpen && <button type="button" onClick={() => openJourney()} className="ml-auto mr-2 inline-flex min-h-11 items-center gap-1 rounded-full px-3 text-sm font-semibold text-sky-800 sm:hidden"><Bus className="h-4 w-4" />大巴查询</button>}
           <button type="button" onClick={() => { setJourneyOpen(false); setJourneyPreview(null); onExpandedChange(false); }} aria-label="关闭地图" className="flex h-9 w-9 items-center justify-center rounded-full text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900"><X className="h-5 w-5" /></button>
         </div>
-        <div className={journeyOpen ? 'grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_minmax(0,185px)] sm:grid-cols-[minmax(0,1fr)_minmax(290px,35%)] sm:grid-rows-1' : 'relative min-h-0 flex-1'}>
+        <div className={journeyOpen ? `grid min-h-0 flex-1 ${journeyPreview ? 'grid-rows-[minmax(0,1fr)_42%]' : 'grid-rows-[minmax(0,1fr)_18%]'} sm:grid-cols-[minmax(0,1fr)_minmax(290px,35%)] sm:grid-rows-1` : 'relative min-h-0 flex-1'}>
           {journeyOpen && <div className="relative min-h-0 overflow-hidden border-b border-sky-100 sm:order-2 sm:border-b-0 sm:border-l">
             <BusJourneyPanel lines={busLineData?.routes ?? []} ready={Boolean(busLineData)} loadingCatalog={placesLoading || busLoading || busLinesLoading || (!busData && !busError)}
               loadError={Boolean(busLinesError)} retry={retryBusLines} places={busPlaces} catalogIncomplete={Boolean(placesError || busError || busLinesIncomplete || busLinesError)}

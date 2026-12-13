@@ -65,13 +65,19 @@ export function buildBusPlaces(lines: readonly BusLine[], catalog: BusRouteData 
   return entries;
 }
 
-function placeScore(place: BusPlace, needle: string) {
-  const name = normalize(place.name);
-  const context = contextKey(place.context);
-  const shortName = place.kind === 'city' ? withoutCitySuffix(name) : name;
-  const qualified = contextKey(`${place.context}${place.name}`);
-  const qualifiedNeedle = contextKey(needle);
-  if (name === needle || (place.kind === 'city' && shortName === withoutCitySuffix(needle))) return 0;
+// Catalog entries are replaced, not mutated, when another feed arrives.
+const searchKeys = new WeakMap<BusPlace, { name: string; context: string; shortName: string; qualified: string }>();
+const byName = new Intl.Collator('zh-Hans-CN');
+function placeScore(place: BusPlace, needle: string, qualifiedNeedle: string, cityNeedle: string) {
+  let keys = searchKeys.get(place);
+  if (!keys) {
+    const name = normalize(place.name);
+    keys = { name, context: contextKey(place.context), shortName: place.kind === 'city' ? withoutCitySuffix(name) : name,
+      qualified: contextKey(`${place.context}${place.name}`) };
+    searchKeys.set(place, keys);
+  }
+  const { name, context, shortName, qualified } = keys;
+  if (name === needle || (place.kind === 'city' && shortName === cityNeedle)) return 0;
   // Context can be supplied with or without administrative suffixes.
   if (qualified === qualifiedNeedle || (context && qualified.endsWith(qualifiedNeedle) && qualifiedNeedle.endsWith(shortName))) return 0;
   if (needle.length < 2) return Infinity;
@@ -83,9 +89,14 @@ function placeScore(place: BusPlace, needle: string) {
 function rankedPlaces(places: readonly BusPlace[], text: string) {
   const needle = normalize(text);
   if (!needle) return [];
-  return places.map((place) => ({ place, order: placeScore(place, needle) }))
-    .filter(({ order }) => Number.isFinite(order))
-    .sort((a, b) => a.order - b.order || a.place.name.length - b.place.name.length || a.place.name.localeCompare(b.place.name, 'zh-Hans-CN'));
+  const qualified = contextKey(needle);
+  const city = withoutCitySuffix(needle);
+  const matches = [];
+  for (const place of places) {
+    const order = placeScore(place, needle, qualified, city);
+    if (Number.isFinite(order)) matches.push({ place, order });
+  }
+  return matches.sort((a, b) => a.order - b.order || a.place.name.length - b.place.name.length || byName.compare(a.place.name, b.place.name));
 }
 
 export function findBusPlaces(places: readonly BusPlace[], text: string): BusPlace[] {

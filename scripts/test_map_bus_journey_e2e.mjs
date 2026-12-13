@@ -206,6 +206,42 @@ try {
     await page.close();
     console.log(`Bus journey browser flow passed at ${viewport.width}px`);
   }
+  // Fixtures with a single city never exposed the 46-city filter squeezing results to 12px.
+  const phone = await browser.newPage({ viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+  await phone.addInitScript(() => sessionStorage.setItem('ewg:user-city', '广州'));
+  await phone.route('https://**/*', route => route.request().url().startsWith(url) ? route.continue() : route.abort());
+  await phone.goto(url, { waitUntil: 'domcontentloaded' });
+  const tap = name => phone.getByRole('button', { name, exact: true }).tap({ timeout: 15000 });
+  await tap('打开目的地地图');
+  await tap('大巴查询');
+  const planner = phone.getByRole('region', { name: '巴士路线查询' });
+  await planner.locator('button[type=submit]:enabled').waitFor();
+  for (const [name, city] of [['出发地', '广州市'], ['目的地', '惠州市']]) {
+    await planner.getByRole('combobox', { name }).fill(city);
+    await planner.getByRole('option').filter({ hasText: city }).first().tap();
+  }
+  await tap('查询巴士路线');
+  const result = planner.locator('[data-bus-journey-result]').first();
+  await result.waitFor({ timeout: 10000 });
+  assert.ok(await result.evaluate(e => e.getBoundingClientRect().top < innerHeight / 2));
+  await result.getByRole('button', { name: '在地图查看' }).tap();
+  await phone.locator('.bus-journey-leg').first().waitFor();
+  await tap('返回巴士线路浏览');
+  const list = phone.locator('[data-bus-results]');
+  await list.waitFor();
+  const height = await list.evaluate(e => e.clientHeight);
+  assert.ok(height >= 150, `results clipped: ${height}px`);
+  await tap('收起');
+  await tap('展开线路');
+  await phone.locator('[data-bus-panel] button[aria-expanded]').first().tap();
+  await phone.getByRole('group', { name: '出发地筛选' }).waitFor();
+  await tap('完成');
+  await list.getByRole('button', { name: /看站点/ }).first().tap();
+  await list.locator('ol li').first().waitFor();
+  await tap('返回线路列表');
+  await tap('关闭地图');
+  console.log(`Touch journey + real city filters passed; results ${height}px`);
+  await phone.close();
 } finally {
   try { await browser?.close(); }
   finally { if (previewServer) await new Promise((resolve) => previewServer.httpServer.close(resolve)); }

@@ -79,6 +79,12 @@ export function BusJourneyPanel({ lines, ready, loadError, retry, places, loadin
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const requestRef = useRef<AbortController | null>(null);
+  const feedback = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (status && !busy && window.matchMedia('(max-width: 639px)').matches) {
+      feedback.current?.scrollIntoView({ block: 'start' });
+    }
+  }, [status, busy, result, choices]);
   const suggestions = useMemo(() => active && !values[active].place
     ? (values[active].text.trim() ? findBusPlaces(places, values[active].text) : places.filter((p) => p.kind === 'city').slice(0, 6)) : [], [active, places, values]);
   useEffect(() => () => requestRef.current?.abort(), []);
@@ -96,6 +102,7 @@ export function BusJourneyPanel({ lines, ready, loadError, retry, places, loadin
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (busy || !ready || loadingCatalog) return;
+    if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
     setActive(null);
     setChoices(null);
     setResult(null);
@@ -166,7 +173,7 @@ export function BusJourneyPanel({ lines, ready, loadError, retry, places, loadin
       </form>
       {catalogIncomplete && !loadingCatalog && <p className="mt-3 text-sm text-stone-700">部分本地地点未加载，仅查询已收录地点。<button type="button" className="ml-2 py-2 font-semibold text-sky-800 underline" onClick={retryCatalog}>重试加载地点</button></p>}
       {loadError && !ready && <p className="mt-3 text-sm text-stone-700">巴士线路暂时无法加载。<button type="button" className="ml-2 py-2 font-semibold text-sky-800 underline" onClick={retry}>重试加载</button></p>}
-      <p role="status" className={status ? 'my-3 text-sm leading-relaxed text-stone-700' : 'sr-only'}>{status}</p>
+      <p ref={feedback} role="status" className={status ? 'my-3 scroll-mt-3 text-sm leading-relaxed text-stone-700' : 'sr-only'}>{status}</p>
       {choices && <ul className="-mt-1 space-y-1" aria-label={`${fieldLabels[choices.field]}匹配结果`}>
         {choices.places.map((p) => <li key={p.id}><button type="button" onClick={() => pick(choices.field, p)} className={`w-full rounded-lg border border-sky-100 bg-white px-3 py-2.5 text-left text-sm text-sky-900 hover:bg-sky-50 ${focusClass}`}>
           {p.name}<span className="ml-2 text-xs text-stone-500">{describeBusChoice(p, choices.places)}</span>
