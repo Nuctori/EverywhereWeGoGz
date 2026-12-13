@@ -57,6 +57,30 @@ test('eligible catalog renders home and five canonical discoverable comparison p
   assert.equal((sitemap.match(/<loc>/g) || []).length, 6);
 });
 
+test('weak network: HTML alone exposes a safe first route and a working static comparison link per city', t => {
+  const tours = cities.flatMap(([slug, city]) => Array.from({ length: 4 }, (_, i) => ({
+    id: `${slug}-${i}`, source: `来源 ${i % 2}`, destination: city, duration: 2,
+    title: i ? `${city} &lt;script&gt; $& ${i}` : '过期项目', bookingUrl: `https://example.com/${slug}/${i}`,
+    price: 100 + i, priceUnit: '人', departureDate: i ? '2026-12-10' : '2026-11-01',
+    dataQuality: { fieldSources: { price: slug === 'foshan' ? 'unknown' : 'source', departureDates: 'source' } },
+  })));
+  for (const base of ['', 'EverywhereWeGoGz']) {
+    const root = build(t, tours, base);
+    const preview = read(root, 'index.html').match(/<div id="root">([\s\S]*?)<\/main>/)?.[1];
+    assert.ok(preview);
+    assert.doesNotMatch(preview, /<script|<img|<link|过期项目|\.json|#tour\?/);
+    assert.equal((preview.match(/<article/g) ?? []).length, cities.length);
+    assert.match(preview, /来源 1 · 2 天 · 参考价 ¥101 \/ 人 · 班期 2026-12-10/);
+    assert.match(preview, /价格待核实/);
+    for (const [slug, city] of cities) {
+      const route = `destinations/${slug}/`;
+      const prefix = base ? `/${base}/` : '/';
+      assert.ok(preview.includes(`href="${prefix}${route}#seo-tours">${city} · ${city} &lt;script&gt; $&amp; 1`));
+      assert.ok(read(root, `${route}index.html`).includes('id="seo-tours"'));
+    }
+  }
+});
+
 test('thin or misleading data does not enter sitemap or impersonate a quote or live departure', t => {
   const route = { id: 'tour_42', sourceId: 'vendor:42', source: '来源', destination: '珠海', title: '珠海 &lt;script&gt; & 测试', duration: 2, price: 88, priceUnit: '人', bookingUrl: 'https://example.com/42?a=1&b=2', geo: { destination: { city: '珠海', province: '广东' }, departure: { city: '广州' } }, dataQuality: { fieldSources: { price: 'unknown', departureDates: 'source' } } };
   const root = build(t, [

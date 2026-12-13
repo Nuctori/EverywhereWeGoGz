@@ -138,6 +138,19 @@ const card = (tour, base) => `<article class="seo-card">
 <div><dt>资料所列上车点</dt><dd>${tour.points.length ? tour.points.map(esc).join('、') : '暂无明确站点和时间'}</dd></div></dl>
 <p class="seo-actions"><a href="${base}#tour?${esc(tour.details)}" data-seo-event="seo_tour_detail_click">查看站内行程</a><a href="${esc(tour.url)}" rel="noopener noreferrer" data-seo-event="seo_supplier_outbound_click">去供应商确认</a></p></article>`;
 
+// Show one real itinerary per indexed city before React takes over the root.
+// Link to the comparison section, which starts with this exact itinerary.
+function homePreview(indexed, base, updated) {
+  if (!indexed.length) return '';
+  const rows = indexed.map(({ slug, name, tours }) => {
+    const tour = tours[0];
+    return `<article class="seo-card"><h3><a href="${base}${route(slug)}#seo-tours">${esc(name)} · ${esc(tour.title)}</a></h3>
+<p>${esc(tour.source)} · ${tour.duration} 天 · ${tour.price ? `参考价 ${esc(tour.price)}` : '价格待核实'}${tour.listedDates.length ? ` · 班期 ${tour.listedDates[0]}` : ''}</p></article>`;
+  });
+  return `<section aria-label="周边线路速览"><h2>周边线路速览</h2>
+<p>${updated ? `数据更新：${updated}。` : ''}班期不代表实时余位，请向供应商确认广州上车点。</p>${rows.join('\n')}</section>`;
+}
+
 function renderCity(page, indexed, base, updated) {
   const { slug, name, tip, tours, indexable } = page;
   const title = `广州周边·${name}跟团游｜短途线路、参考价与班期 - ${BRAND}`;
@@ -182,7 +195,7 @@ const home = readFileSync(homePath, 'utf8');
 if (!home.includes('<div id="root"></div>') || !home.includes('</head>')) throw new Error('Built homepage template changed');
 writeFileSync(homePath, home
   .replace('</head>', `${canonical(SITE)}\n<link rel="stylesheet" href="${asset(base, 'pages.css')}">\n</head>`)
-  .replace('<div id="root"></div>', `<div id="root"><main class="seo-wrap seo-intro"><p class="seo-kicker">${BRAND}</p><h1>广州出发周边游线路聚合</h1><p>比较广州及周边跟团游的参考价、供应商、班期和上车点。按目的地浏览短途线路，预订前向供应商确认。</p></main></div>
+  .replace('<div id="root"></div>', () => `<div id="root"><main class="seo-wrap seo-intro"><p class="seo-kicker">${BRAND}</p><h1>广州出发周边游线路聚合</h1><p>比较广州及周边跟团游的参考价、供应商、班期和上车点。按目的地浏览短途线路，预订前向供应商确认。</p>${homePreview(indexed, base, updated)}</main></div>
 ${indexed.length ? `<nav class="seo-wrap seo-nav" aria-label="热门周边目的地"><h2>按目的地找周边游</h2><ul>${cityLinks(indexed, base)}</ul></nav>` : ''}`));
 for (const page of pages) {
   const dir = join(dist, route(page.slug));
