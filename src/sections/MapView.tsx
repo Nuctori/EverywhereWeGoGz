@@ -1303,7 +1303,8 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     map.on('moveend', scheduleRender);
     const panelObserver = panel && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleRender) : null;
     if (panel) panelObserver?.observe(panel);
-    scheduleRender();
+    // Layer switches must synchronously restore the matching heat/route opacity.
+    render();
     return () => {
       cancelAnimationFrame(frame);
       panelObserver?.disconnect();
@@ -1489,12 +1490,13 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       <div className="absolute left-3 top-3 z-[1000] hidden rounded-full border border-white/80 bg-white/90 px-3 py-1.5 text-xs font-medium text-stone-700 shadow-sm backdrop-blur sm:block">
         滚轮缩放 · 放大后显示更细地点
       </div>
-      <div className={`absolute left-2 top-2 z-[1000] flex max-w-[calc(100%-1rem)] flex-col items-start gap-1.5 sm:left-3 sm:top-12 ${journeyOpen ? 'max-sm:hidden' : ''}`}>
+      <div className={`absolute left-14 top-2 z-[1000] flex max-w-[calc(100%-4rem)] sm:max-w-[calc(100%-1rem)] flex-col items-start gap-1.5 sm:left-3 sm:top-12 ${journeyOpen ? 'max-sm:hidden' : ''}`}>
         {/* 旅行团和站点巴士是同一张地图上的两个可选图层，可以同时打开 */}
         <div className="flex items-center gap-1.5 max-sm:[&>button]:min-h-10">
           <button
             type="button"
             onClick={() => setTourLayerEnabled((current) => !current)}
+            aria-label={tourLayerEnabled ? `旅行团 · ${visiblePlaces.length} 个点` : '显示旅行团'}
             aria-pressed={tourLayerEnabled}
             className={tourLayerEnabled
               ? 'inline-flex items-center gap-1.5 rounded-full border border-orange-300 bg-orange-500 px-3 py-1.5 text-xs font-medium text-white shadow-sm transition'
