@@ -6674,5 +6674,24 @@
       "city": "呼伦贝尔市 ᠬᠥᠯᠥᠨ ᠪᠤᠶᠢᠷ",
       "district": "灵泉镇"
     }
+  },
+  "南浔古镇": {
+    "query": "南浔古镇",
+    "provider": "photon",
+    "latitude": 30.8718979,
+    "longitude": 120.4240447,
+    "displayName": "南浔古镇景区 南浔古镇景区入口 南浔镇 湖州市  浙江省 中国",
+    "level": "poi",
+    "locality": "湖州市",
+    "providerScore": 80,
+    "address": {
+      "formatted": "南浔古镇景区 南浔古镇景区入口 南浔镇 湖州市  浙江省 中国",
+      "country": "中国",
+      "province": "浙江省",
+      "city": "湖州市",
+      "district": "南浔镇",
+      "street": "南浔古镇景区入口",
+      "postalCode": "313009"
+    }
   }
 }
