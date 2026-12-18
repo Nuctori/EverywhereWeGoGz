@@ -1,11 +1,11 @@
 {
-  "generatedAt": "2026-12-16T15:55:04.370Z",
-  "latestUpdatedAt": "2026-12-16T15:54:51.155570",
-  "totalRecords": 6048,
-  "listRecords": 6048,
-  "detailFiles": 6048,
+  "generatedAt": "2026-12-18T11:03:19.730Z",
+  "latestUpdatedAt": "2026-12-18T11:03:07.456716",
+  "totalRecords": 5995,
+  "listRecords": 5995,
+  "detailFiles": 5995,
   "sourceStats": {
-    "假日通": 212,
+    "假日通": 159,
     "广东中旅": 1637,
     "康辉": 1459,
     "广州去旅行": 31,
@@ -15,31 +15,31 @@
     "广州康辉": 53
   },
   "destinationStats": {
-    "广东": 1658,
-    "广西": 51,
-    "其他": 1044,
-    "湖南": 33,
-    "山东": 47,
-    "河南": 12,
-    "华东": 137,
-    "贵州": 59,
-    "三亚": 128,
-    "重庆": 51,
+    "广东": 1644,
+    "广西": 50,
+    "其他": 1029,
+    "山东": 43,
+    "河南": 9,
     "福建": 15,
-    "新疆": 172,
-    "湖北": 60,
+    "华东": 130,
+    "湖北": 58,
     "江西": 33,
+    "湖南": 31,
     "张家界": 49,
+    "贵州": 57,
     "四川": 116,
     "云南": 229,
+    "三亚": 127,
     "北京": 138,
     "港澳": 92,
+    "新疆": 171,
     "内蒙古": 65,
     "西安": 115,
     "桂林": 64,
     "西藏": 59,
     "厦门": 55,
     "青甘": 62,
+    "重庆": 50,
     "首尔": 8,
     "云台山、焦作": 1,
     "洛阳、登封": 7,
@@ -634,32 +634,32 @@
   "files": {
     "raw": {
       "path": "data/tours.json",
-      "size": 104846028
+      "size": 103194169
     },
     "list": {
       "path": "data/tours-list.json",
-      "size": 31098793
+      "size": 30732787
     },
     "details": {
       "path": "data/tour-details/",
-      "size": 76397169
+      "size": 75096110
     },
     "geoPlaces": {
       "path": "data/geo-places.json",
-      "size": 197678
+      "size": 196847
     },
     "mapIndex": {
       "path": "data/tour-map-index.json",
-      "size": 557175
+      "size": 553232
     },
     "mapCards": {
       "path": "data/tour-map-cards.json",
-      "size": 2460548
+      "size": 2443403
     },
     "mapPlaceCards": {
       "path": "data/tour-map-place-cards/",
       "files": 280,
-      "chunks": 384
+      "chunks": 383
     }
   }
 }
