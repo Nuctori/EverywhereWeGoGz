@@ -13,6 +13,7 @@ import { BusJourneyPanel } from './BusJourneyPanel';
 import { BusLineDetails } from './BusLineDetails';
 import { BusLineResults } from './BusLineResults';
 import { BusNearbyFallback, type BusNearbyPreview } from './BusNearbyFallback';
+import { BusNetworkDiagram } from './BusNetworkDiagram';
 import { busLineIdentity, formatBusFare } from '@/lib/bus-line-details';
 import { buildBusPlaces, type BusPlace } from '@/lib/bus-journey-places';
 import type { BusJourney } from '@/lib/bus-journey';
@@ -676,6 +677,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   const [mapZoom, setMapZoom] = useState(DEFAULT_ZOOM);
   const [visibleHeat, setVisibleHeat] = useState<{ points: ReturnType<typeof buildBusHeatPoints>; expanded: boolean } | null>(null);
   const [selectedBusLine, setSelectedBusLine] = useState<BusLine | null>(null);
+  const [networkDiagramOpen, setNetworkDiagramOpen] = useState(false);
   // 点一个站点时，用户真正想知道的是"我在这儿能坐哪些车、几点走"，所以要按站点聚合线路。
   const [selectedStop, setSelectedStop] = useState<BusStopSelection | null>(null);
   const [busLayerEnabled, setBusLayerEnabled] = useState(false);
@@ -1516,6 +1518,17 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
             <Bus className="h-3.5 w-3.5" />
             {busLayerEnabled ? <>站点巴士<span className="hidden sm:inline">{busData ? ` · ${busData.routes.length} 条线路` : ''}</span></> : '点亮巴士线路'}
           </button>
+          <button
+            type="button"
+            onClick={() => { setNetworkDiagramOpen((open) => !open); if (!busLayerEnabled) setBusLayerEnabled(true); }}
+            aria-pressed={networkDiagramOpen}
+            aria-label="打开城际巴士线网图"
+            className={networkDiagramOpen
+              ? 'inline-flex items-center gap-1.5 rounded-full border border-indigo-300 bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm transition'
+              : 'inline-flex items-center gap-1.5 rounded-full border border-white/80 bg-white/90 px-3 py-1.5 text-xs font-medium text-stone-700 shadow-sm backdrop-blur transition hover:border-indigo-200 hover:text-indigo-700'}
+          >
+            <Map className="h-3.5 w-3.5" /> 城际线网
+          </button>
         </div>
         {busLayerEnabled && <button type="button" ref={journeyTrigger} aria-expanded={journeyOpen} onClick={() => {
           if (journeyOpen) closeJourney();
@@ -1616,6 +1629,11 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       ) : selectedBusLine && (
         <BusLineDetails key={selectedBusLine.id} line={selectedBusLine} onClose={() => setSelectedBusLine(null)} />
       )}
+      {networkDiagramOpen && busLineData && <BusNetworkDiagram
+        lines={visibleBusLines.length ? visibleBusLines : busLineData.routes}
+        onSelectLine={(line) => { setNetworkDiagramOpen(false); focusBusLine(line); }}
+        onClose={() => setNetworkDiagramOpen(false)}
+      />}
       {tileError && (
         <div className="absolute inset-0 z-[900] flex items-center justify-center bg-[#f4f0e8]/95 p-6 text-center">
           <div className="max-w-xs">
