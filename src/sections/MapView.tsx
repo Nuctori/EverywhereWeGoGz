@@ -871,6 +871,10 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (networkDiagramOpen) {
+        setNetworkDiagramOpen(false);
+        return;
+      }
       if (busHerePopup.current?.isOpen()) {
         busHerePopup.current.close();
         mapElementRef.current?.focus();
@@ -881,7 +885,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [expanded, journeyOpen, onExpandedChange]);
+  }, [expanded, journeyOpen, networkDiagramOpen, onExpandedChange]);
 
   useEffect(() => {
     if (!mapElementRef.current) return;
@@ -1467,6 +1471,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   }, [busLayerEnabled, expanded, providerIndex, selectedStop]);
 
   const toggleBusLayer = () => {
+    setNetworkDiagramOpen(false);
     if (busLayerEnabled) {
       setSelectedStop(null);
       setSelectedBusLine(null);
@@ -1479,6 +1484,14 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       setClusterPlaces([]);
     }
     setBusLayerEnabled(!busLayerEnabled);
+  };
+
+  const toggleNetworkDiagram = () => {
+    if (!expanded) onExpandedChange(true);
+    setJourneyOpen(false);
+    setJourneyPreview(null);
+    setNetworkDiagramOpen((open) => !open);
+    if (!busLayerEnabled) setBusLayerEnabled(true);
   };
 
   const openExpandedMap = () => {
@@ -1520,7 +1533,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
           </button>
           <button
             type="button"
-            onClick={() => { setNetworkDiagramOpen((open) => !open); if (!busLayerEnabled) setBusLayerEnabled(true); }}
+            onClick={toggleNetworkDiagram}
             aria-pressed={networkDiagramOpen}
             aria-label="打开城际巴士线网图"
             className={networkDiagramOpen
@@ -1629,9 +1642,23 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       ) : selectedBusLine && (
         <BusLineDetails key={selectedBusLine.id} line={selectedBusLine} onClose={() => setSelectedBusLine(null)} />
       )}
+      {networkDiagramOpen && !busLineData && <div className="absolute inset-0 z-[1003] grid place-content-center gap-3 bg-white text-center text-sm">
+        {busLinesError ? <button type="button" onClick={retryBusLines}>线路加载失败，点击重试</button> : '正在整理城际线路…'}
+        <button type="button" onClick={() => setNetworkDiagramOpen(false)}>返回地图</button>
+      </div>}
       {networkDiagramOpen && busLineData && <BusNetworkDiagram
-        lines={visibleBusLines.length ? visibleBusLines : busLineData.routes}
-        onSelectLine={(line) => { setNetworkDiagramOpen(false); focusBusLine(line); }}
+        lines={busLineData.routes}
+        originCity={selectedOrigins.length === 1 ? selectedOrigins[0] : undefined}
+        incomplete={busLinesIncomplete}
+        onSelectLine={(line) => {
+          setNetworkDiagramOpen(false);
+          if (!visibleBusLines.includes(line)) {
+            setOriginOverride(line.originCity ? [line.originCity] : []);
+            setSelectedDestinations([]);
+            setBusDestinationText('');
+          }
+          focusBusLine(line);
+        }}
         onClose={() => setNetworkDiagramOpen(false)}
       />}
       {tileError && (
@@ -1719,13 +1746,13 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     <div className="fixed inset-0 z-[60] flex items-end justify-center bg-stone-950/35 p-0 backdrop-blur-[2px] sm:items-center sm:p-6" role="dialog" aria-modal="true" aria-labelledby="map-dialog-title">
       <div className="flex h-[100dvh] w-full max-w-6xl flex-col overflow-hidden border border-stone-200 bg-white shadow-2xl max-sm:pb-[env(safe-area-inset-bottom)] max-sm:pt-[env(safe-area-inset-top)] sm:h-[min(90dvh,820px)] sm:rounded-[24px]">
         <div className="flex shrink-0 items-center justify-between border-b border-stone-200/80 px-4 py-1 sm:px-6 sm:py-3.5">
-          <div>
+          {networkDiagramOpen ? <h2 id="map-dialog-title" className="font-semibold">大巴线路与时刻表</h2> : <div>
             <p className="hidden text-[11px] font-medium uppercase tracking-[0.2em] text-orange-600 sm:block">目的地地图</p>
             <h2 id="map-dialog-title" className="mt-0.5 font-semibold text-stone-950 sm:text-lg"><span className="sm:hidden">目的地地图</span><span className="hidden sm:inline">点地点，直接看对应旅行团</span></h2>
             {providerIndex < MAP_TILE_PROVIDERS.length && <p className="mt-0.5 hidden text-xs text-stone-400 sm:block">底图：{MAP_TILE_PROVIDERS[providerIndex].label}</p>}
-          </div>
-          {!journeyOpen && <button type="button" onClick={() => openJourney()} className="ml-auto mr-2 inline-flex min-h-11 items-center gap-1 rounded-full px-3 text-sm font-semibold text-sky-800 sm:hidden"><Bus className="h-4 w-4" />大巴查询</button>}
-          <button type="button" onClick={() => { setJourneyOpen(false); setJourneyPreview(null); onExpandedChange(false); }} aria-label="关闭地图" className="flex h-9 w-9 items-center justify-center rounded-full text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900"><X className="h-5 w-5" /></button>
+          </div>}
+          {!networkDiagramOpen && !journeyOpen && <button type="button" onClick={() => openJourney()} className="ml-auto mr-2 inline-flex min-h-11 items-center gap-1 rounded-full px-3 text-sm font-semibold text-sky-800 sm:hidden"><Bus className="h-4 w-4" />大巴查询</button>}
+          <button type="button" onClick={() => { setNetworkDiagramOpen(false); setJourneyOpen(false); setJourneyPreview(null); onExpandedChange(false); }} aria-label="关闭地图" className="flex h-9 w-9 items-center justify-center rounded-full text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900"><X className="h-5 w-5" /></button>
         </div>
         <div className={journeyOpen ? `grid min-h-0 flex-1 ${journeyPreview ? 'grid-rows-[minmax(0,1fr)_42%]' : 'grid-rows-[minmax(0,1fr)_18%]'} sm:grid-cols-[minmax(0,1fr)_minmax(290px,35%)] sm:grid-rows-1` : 'relative min-h-0 flex-1'}>
           {journeyOpen && <div className="relative min-h-0 overflow-hidden border-b border-sky-100 sm:order-2 sm:border-b-0 sm:border-l">
