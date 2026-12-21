@@ -6693,5 +6693,31 @@
       "street": "南浔古镇景区入口",
       "postalCode": "313009"
     }
+  },
+  "西溪 贺州 广西 中国": {
+    "query": "西溪 贺州 广西 中国",
+    "provider": "nominatim",
+    "latitude": 24.3592096,
+    "longitude": 111.9657314,
+    "displayName": "西溪, 南乡镇, 八步区, 贺州市, 广西壮族自治区, 中国",
+    "level": "poi",
+    "locality": "南乡镇",
+    "providerScore": 80,
+    "address": {
+      "formatted": "西溪, 南乡镇, 八步区, 贺州市, 广西壮族自治区, 中国"
+    }
+  },
+  "贺州西溪": {
+    "query": "贺州西溪",
+    "provider": "nominatim",
+    "latitude": 24.3592096,
+    "longitude": 111.9657314,
+    "displayName": "西溪, 南乡镇, 八步区, 贺州市, 广西壮族自治区, 中国",
+    "level": "poi",
+    "locality": "南乡镇",
+    "providerScore": 80,
+    "address": {
+      "formatted": "西溪, 南乡镇, 八步区, 贺州市, 广西壮族自治区, 中国"
+    }
   }
 }
