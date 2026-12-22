@@ -1,11 +1,11 @@
 {
-  "generatedAt": "2026-12-21T14:56:00.723Z",
-  "latestUpdatedAt": "2026-12-21T11:45:14.258340",
-  "totalRecords": 6183,
-  "listRecords": 6183,
-  "detailFiles": 6183,
+  "generatedAt": "2026-12-22T12:31:32.059Z",
+  "latestUpdatedAt": "2026-12-22T12:31:22.743131",
+  "totalRecords": 6086,
+  "listRecords": 6086,
+  "detailFiles": 6086,
   "sourceStats": {
-    "假日通": 364,
+    "假日通": 267,
     "广东中旅": 1668,
     "康辉": 1402,
     "广州去旅行": 15,
@@ -15,30 +15,30 @@
     "广州康辉": 53
   },
   "destinationStats": {
-    "其他": 1101,
-    "广东": 1695,
-    "江西": 38,
-    "四川": 123,
+    "广东": 1649,
+    "江西": 36,
+    "其他": 1087,
+    "四川": 122,
     "湖南": 41,
     "广西": 55,
-    "三亚": 126,
-    "山东": 56,
-    "河南": 16,
-    "张家界": 52,
-    "华东": 139,
-    "贵州": 61,
-    "北京": 152,
-    "重庆": 51,
-    "福建": 18,
-    "云南": 238,
-    "湖北": 61,
-    "西安": 120,
+    "三亚": 124,
+    "山东": 51,
+    "河南": 12,
     "厦门": 56,
-    "青甘": 65,
+    "湖北": 60,
+    "张家界": 50,
+    "贵州": 59,
+    "福建": 16,
+    "北京": 148,
+    "华东": 133,
     "桂林": 59,
+    "重庆": 49,
     "新疆": 173,
+    "云南": 237,
+    "青甘": 63,
     "港澳": 93,
     "内蒙古": 64,
+    "西安": 119,
     "西藏": 57,
     "云台山、焦作": 1,
     "洛阳、登封": 7,
@@ -632,32 +632,32 @@
   "files": {
     "raw": {
       "path": "data/tours.json",
-      "size": 110707908
+      "size": 107034557
     },
     "list": {
       "path": "data/tours-list.json",
-      "size": 32571377
+      "size": 31523778
     },
     "details": {
       "path": "data/tour-details/",
-      "size": 81136015
+      "size": 78166123
     },
     "geoPlaces": {
       "path": "data/geo-places.json",
-      "size": 352309
+      "size": 199661
     },
     "mapIndex": {
       "path": "data/tour-map-index.json",
-      "size": 591030
+      "size": 559323
     },
     "mapCards": {
       "path": "data/tour-map-cards.json",
-      "size": 2503039
+      "size": 2471804
     },
     "mapPlaceCards": {
       "path": "data/tour-map-place-cards/",
-      "files": 525,
-      "chunks": 630
+      "files": 285,
+      "chunks": 387
     }
   }
 }
