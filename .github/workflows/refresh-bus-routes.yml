@@ -1,0 +1,70 @@
+name: Refresh Bus Routes
+
+on:
+  schedule:
+    - cron: '17 21 * * *' # 05:17 Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Validate without committing or deploying
+        type: boolean
+        default: true
+
+concurrency:
+  group: tour-data-writes
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify refresh safeguards
+        run: |
+          node --test scripts/test_refresh_bus_data.mjs
+          node scripts/test_data_writers_checkout.mjs
+      - name: Refresh station directory and authorized exports
+        env:
+          BUS_QBS_EXPORT_URL: ${{ secrets.BUS_QBS_EXPORT_URL }}
+          BUS_DIDI_EXPORT_URL: ${{ secrets.BUS_DIDI_EXPORT_URL }}
+          BUS_CX_EXPORT_URL: ${{ secrets.BUS_CX_EXPORT_URL }}
+          BUS_CYW_EXPORT_URL: ${{ secrets.BUS_CYW_EXPORT_URL }}
+          BUS_ZHD_EXPORT_URL: ${{ secrets.BUS_ZHD_EXPORT_URL }}
+        run: node scripts/refresh_bus_data.mjs ${{ inputs.dry_run && '--dry-run' || '' }}
+      - name: Check assembled catalogs before publishing
+        run: |
+          node scripts/test_bus_routes_contract.mjs
+          node scripts/test_bus_lines_contract.mjs
+          node scripts/test_bus_lines_cyw_contract.mjs
+          node scripts/test_bus_lines_zhd_contract.mjs
+          node --no-warnings --experimental-strip-types --loader ./scripts/ts-alias-loader.mjs scripts/test_bus_network_diagram.ts
+      - name: Commit only verified data and dispatch Pages on change
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add -- src/data/raw_{didi_bus_station_sug,didi_routes_full,qbs_bus_lines,cx_lines,cyw_full,zhihuiba_full}.json \
+            public/data/bus-routes.json public/data/bus-lines{,-cx,-cyw,-zhd}.json public/data/{cyw,zhd}/{lines,schedule}.json
+          if git diff --cached --quiet; then
+            echo 'No data changes; no deployment.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "chore(bus): refresh verified bus data [$(TZ=Asia/Shanghai date +%F)]"
+          bash scripts/push_generated_commit.sh
+          gh workflow run deploy.yml --ref main
