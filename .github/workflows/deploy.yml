@@ -13,7 +13,6 @@ on:
   workflow_dispatch:
 
 env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   PAGES_ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
 
 permissions:
@@ -38,13 +37,13 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Configure Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
@@ -56,7 +55,7 @@ jobs:
         run: npm ci
 
       - name: Setup Python audit dependencies
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           # 与 update-data/refresh-osm-poi 对齐；3.x 随 runner 镜像浮动，
           # lxml/bs4 大版本升级时会让部署审计在无人改动的情况下突然变红。
@@ -83,10 +82,21 @@ jobs:
           node --test scripts/test_ai_task_client.mjs
           node --no-warnings --experimental-strip-types --loader ./scripts/ts-alias-loader.mjs scripts/test_ai_task_pipeline.mjs
           npm run test:destination-aliases
-          npm run test:bus-journey
-          npm run test:bus-heatmap
           npm run test:compose
           python scripts/test_geo_schema_guard.py
+
+      - name: Verify bus catalogs, network and map contracts
+        run: |
+          npm run test:bus-lines
+          npm run test:bus-lines-cyw
+          npm run test:bus-lines-zhd
+          node scripts/test_bus_line_details.mjs
+          npm run test:bus-journey
+          npm run test:bus-heatmap
+          npm run test:bus-geometry
+          for suite in network network_diagram map_layer timetable; do
+            node --no-warnings --experimental-strip-types --loader ./scripts/ts-alias-loader.mjs "scripts/test_bus_${suite}.ts"
+          done
 
       - name: Build
         run: npm run build:pages
@@ -100,16 +110,22 @@ jobs:
           VITE_AI_DEFAULT_MODEL: GLM-4.7-Flash
           VITE_AI_DEFAULT_API_KEY: ewg-proxy # 非机密占位；后台任务不发送 Authorization
 
-      - name: Verify user paths against built artifact
-        run: |
-          node scripts/verify_seo_pages.mjs
-          npx playwright install --with-deps chromium
-          node scripts/test_tour_list_ux_e2e.mjs
-          npm run test:map-bus-journey
-          npm run test:map-bus-heatmap
-          npm run test:ai-mobile-recovery-e2e
-          npm run test:ai-mobile-capsule-e2e
-          npm run test:ai-failure-reason-e2e
+      - name: Verify generated SEO pages
+        run: node scripts/verify_seo_pages.mjs
+      - name: Install Chromium for built-artifact tests
+        run: npx playwright install --with-deps chromium
+      - name: Verify tour browsing
+        run: node scripts/test_tour_list_ux_e2e.mjs
+      - name: Verify bus journey planner
+        run: npm run test:map-bus-journey
+      - name: Verify bus heatmap and layer transitions
+        run: npm run test:map-bus-heatmap
+      - name: Verify mobile AI recovery
+        run: npm run test:ai-mobile-recovery-e2e
+      - name: Verify mobile AI capsule
+        run: npm run test:ai-mobile-capsule-e2e
+      - name: Verify AI failure reasons
+        run: npm run test:ai-failure-reason-e2e
 
       - name: Publish build artifacts to CDN branch
         shell: bash
@@ -118,22 +134,20 @@ jobs:
           artifact_dir="$RUNNER_TEMP/cdn-assets"
           rm -rf "$artifact_dir"
 
-          git fetch origin cdn-assets:refs/remotes/origin/cdn-assets || true
-          if git show-ref --verify --quiet refs/remotes/origin/cdn-assets; then
-            git worktree add --detach "$artifact_dir" refs/remotes/origin/cdn-assets
-          else
-            git worktree add --detach "$artifact_dir" HEAD
-            git -C "$artifact_dir" checkout --orphan cdn-assets
-          fi
+          git fetch --depth=1 origin refs/heads/cdn-assets
+          git worktree add --detach "$artifact_dir" FETCH_HEAD
+          trap 'git worktree remove --force "$artifact_dir"' EXIT
 
-          git -C "$artifact_dir" rm -rf . || true
-          find "$artifact_dir" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          git -C "$artifact_dir" rm -rq -- .
           cp -a dist/. "$artifact_dir/"
           rm -f "$artifact_dir/data/tours.json"
           git -C "$artifact_dir" add --all
+          if git -C "$artifact_dir" diff --cached --quiet; then
+            echo 'CDN already matches this build.'
+            exit 0
+          fi
           git -C "$artifact_dir" -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'chore: publish Pages build artifacts'
-          git -C "$artifact_dir" push --force origin HEAD:cdn-assets
-          git worktree remove --force "$artifact_dir"
+          git push origin "$(git -C "$artifact_dir" rev-parse HEAD):refs/heads/cdn-assets"
 
       - name: Strip oversized data from the Pages artifact
         # GitHub Pages 单产物上限 1GB。dist/data/image-cache 是 780MB 的优化后 webp 图库，
@@ -149,7 +163,7 @@ jobs:
 
       - name: Upload Pages artifact
         id: pages_upload
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           name: ${{ env.PAGES_ARTIFACT_NAME }}
           path: ./dist
@@ -164,6 +178,6 @@ jobs:
 
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
         with:
           artifact_name: ${{ env.PAGES_ARTIFACT_NAME }}
