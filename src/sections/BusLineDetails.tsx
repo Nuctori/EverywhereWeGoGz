@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { busClock, busDetailFeed, busLineIdentity, formatBusFare, getBusDetailSchedule, getBusDetailStops } from '@/lib/bus-line-details';
 import { getDataUrl } from '@/lib/utils';
+import { busToday } from '@/lib/bus-timetable';
 import { withRequestDeadline } from '@/lib/request-deadline';
 import type { BusLine } from '@/types/bus';
 
@@ -45,12 +46,12 @@ export function BusLineDetails({ line, onClose }: { line: BusLine; onClose: () =
   const stops = detail?.stops ?? line.stops;
   const board = stops.filter((stop) => stop.role === 'board');
   const alight = stops.filter((stop) => stop.role === 'alight');
-  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format();
+  const today = busToday();
   const schedule = detail?.schedule;
   const days = schedule ? Object.keys(schedule.days).sort() : [];
   const selectedDate = date || days.find((day) => day >= today) || days.at(-1) || '';
   const knownDate = /^\d{4}-\d{2}-\d{2}$/.test(line.date ?? '') ? line.date : '';
-  const times = line.departTimes.filter((time) => busClock.test(time));
+  const times = line.departTimes.map(time => time.replace(/^(\d\d:\d\d):00$/, '$1')).filter(time => busClock.test(time));
 
   return (
     <section aria-label="线路详情" className="absolute bottom-3 left-3 z-[1002] flex max-h-[48%] w-[352px] max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-2xl border border-sky-200 bg-white shadow-lg">
@@ -67,9 +68,9 @@ export function BusLineDetails({ line, onClose }: { line: BusLine; onClose: () =
         <p><strong className="text-sky-800">渠道：{channel}</strong>{supplier && ` · 供应商：${supplier}`}{carrier && ` · 承运方：${carrier}`}</p>
         {(line.originCity || line.destinationCity) && <p>{[line.originCity && `出发：${line.originCity}`, line.destinationCity && `到达：${line.destinationCity}`].filter(Boolean).join(' · ')}</p>}
         <p className="text-stone-600">{feed && !detail?.stops ? '地图所列：' : ''}上车 {board.length} 站 · 下车 {alight.length} 站{line.durationText && ` · 参考时长 ${line.durationText}`}</p>
-        {!schedule && <div>
+        {(!expanded || !schedule) && <div>
           <p className="font-medium">发车参考{times.length > 0 && ` · ${times.length} 个时刻`}{fare && ` · 参考票价 ${fare} 起`}</p>
-          {knownDate && <p className="text-[11px] text-stone-500">参考记录日期：{knownDate} · 非实时</p>}
+          <p className="my-1 text-xs text-amber-800">参考记录日期：{knownDate || '未知'}{knownDate && knownDate < today && '（历史）'} · 非实时，请向运营方确认</p>
           <p className="mt-1 break-words tabular-nums">{times.length ? times.join(' / ') : '未提供时刻'}</p>
         </div>}
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="rounded-md bg-sky-50 px-2 py-1.5 font-medium text-sky-800 hover:bg-sky-100">
@@ -93,8 +94,9 @@ export function BusLineDetails({ line, onClose }: { line: BusLine; onClose: () =
           {([{ title: '上车站', items: board }, { title: '下车站', items: alight }]).map(({ title, items }) => (
             <div key={title}>
               <h5 className="font-semibold text-stone-900">{title} · {items.length}</h5>
-              <ul className="mt-1 divide-y divide-stone-100 rounded-lg bg-stone-50 px-2">
-                {items.map((stop, index) => <li key={`${stop.name}-${index}`} className="flex items-baseline justify-between gap-2 py-1">
+              <ul className={`ml-2 mt-2 border-l-2 pl-4 ${items === board ? 'border-teal-200 text-teal-900' : 'border-orange-200 text-orange-950'}`}>
+                {items.map((stop, index) => <li key={`${stop.name}-${index}`} className="relative flex items-baseline justify-between gap-2 py-2 text-sm">
+                  <span aria-hidden="true" className={`absolute -left-[22px] top-[13px] size-2.5 rounded-full border-2 bg-white ${items === board ? 'border-teal-600' : 'border-orange-500'}`} />
                   <span className="min-w-0 break-words">{stop.name}{(stop.precision === 'city' || stop.precision === 'county') && '（约略位置）'}</span>
                   {busClock.test(stop.arriveTime ?? '') && <span className="shrink-0 tabular-nums text-stone-500">{stop.arriveTime}</span>}
                 </li>)}

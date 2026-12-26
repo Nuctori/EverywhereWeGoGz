@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, MapPinned, Search } from 'lucide-react';
 import type { BusLine } from '@/types/bus';
 import { aggregateBusNetwork } from '@/lib/bus-network';
+import { filterTimetable, recordLabel } from '@/lib/bus-timetable';
+import { formatBusFare } from '@/lib/bus-line-details';
 import { buildBusNetworkDiagramLayout, type Direction } from '@/lib/bus-network-diagram-layout';
 
 type Props = {
@@ -22,7 +24,7 @@ function Schedule({ line, onSelectLine }: { line: BusLine; onSelectLine: Props['
   const times = line.departTimes;
   return <article className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
     <h4 className="break-words text-[15px] font-semibold leading-snug">{line.name}</h4>
-    <p className="mt-1 text-xs leading-5 text-slate-500">{[line.supplierLabel || line.carrier, line.date, line.durationText].filter(Boolean).join(' · ')}</p>
+    <p className="mt-1 text-xs leading-5 text-slate-600">{[line.supplierLabel || line.carrier, recordLabel(line.date), line.durationText, formatBusFare(line.priceFen) && `参考 ${formatBusFare(line.priceFen)} 起`].filter(Boolean).join(' · ')}</p>
     <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2 text-sm tabular-nums">
       {times.length ? <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
         className="flex min-h-10 items-center gap-2 rounded-lg text-teal-800 hover:bg-teal-50">
@@ -40,11 +42,15 @@ function Schedule({ line, onSelectLine }: { line: BusLine; onSelectLine: Props['
 function Timetable({ lines, title, onSelectLine }: Pick<Props, 'lines' | 'onSelectLine'> & { title: string }) {
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [period, setPeriod] = useState('');
+  const [byFare, setByFare] = useState(false);
   const matches = useMemo(() => {
-    const text = query.trim().toLowerCase();
-    return !text ? lines : lines.filter(line => [line.name, line.carrier, line.supplierLabel, line.originCity, line.destinationCity]
-      .some(value => value?.toLowerCase().includes(text)) || line.stops.some(stop => stop.name.toLowerCase().includes(text)));
-  }, [lines, query]);
+    const results = filterTimetable(lines, query, from, to, period);
+    const fare = (line: BusLine) => formatBusFare(line.priceFen) ? line.priceFen! : Infinity;
+    return byFare ? results.sort((a, b) => fare(a) - fare(b)) : results;
+  }, [lines, query, from, to, period, byFare]);
   const pages = Math.ceil(matches.length / pageSize);
   const current = Math.max(0, Math.min(page, pages - 1));
   return <div className="flex min-h-0 flex-1 flex-col bg-slate-50 px-3 sm:px-5">
@@ -56,7 +62,22 @@ function Timetable({ lines, title, onSelectLine }: Pick<Props, 'lines' | 'onSele
           onChange={event => { setQuery(event.target.value); setPage(0); }} className="min-w-0 flex-1 py-2 outline-none sm:text-sm" />
       </label>
     </div>
-    <div key={`${current}:${query}`} className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain pb-2">
+    <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-teal-900">
+      <details className="group contents">
+        <summary className="cursor-pointer rounded-lg bg-teal-50 p-2 font-semibold">{from || to ? '已筛站点' : '上下车站'}</summary>
+        <div className="order-last flex w-full items-center gap-1">
+          <input type="search" aria-label="上车站" placeholder="上车站" className="min-w-0 flex-1 rounded-lg border bg-white p-2 text-base" value={from} onChange={e => { setFrom(e.target.value); setPage(0); }} />
+          <button type="button" aria-label="交换上下车站" className="px-2 text-lg" onClick={() => { setFrom(to); setTo(from); setPage(0); }}>⇄</button>
+          <input type="search" aria-label="下车站" placeholder="下车站" className="min-w-0 flex-1 rounded-lg border bg-white p-2 text-base" value={to} onChange={e => { setTo(e.target.value); setPage(0); }} />
+        </div>
+      </details>
+      <select aria-label="发车时段" value={period} onChange={e => { setPeriod(e.target.value); setPage(0); }} className="rounded-lg border bg-white py-2">
+        <option value="">全天</option><option value="0">12 点前</option><option value="12">12–18 点</option><option value="18">18 点起</option>
+      </select>
+      <button type="button" aria-pressed={byFare} className="rounded-lg border bg-white p-2 aria-pressed:bg-teal-800 aria-pressed:text-white" onClick={() => { setByFare(!byFare); setPage(0); }}>低价优先</button>
+    </div>
+    <div key={JSON.stringify([current, query, from, to, period, byFare])} className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain pb-2">
+      {period && <p className="text-xs text-slate-500">仅列该时段有发车记录的线路，卡片展示全天时刻。</p>}
       {!matches.length && <p className="py-8 text-center text-sm text-slate-500">没有匹配的线路</p>}
       {matches.slice(current * pageSize, (current + 1) * pageSize).map(line => <Schedule key={line.id} line={line} onSelectLine={onSelectLine} />)}
     </div>
