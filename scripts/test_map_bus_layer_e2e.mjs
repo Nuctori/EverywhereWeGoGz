@@ -148,7 +148,7 @@ try {
 	assert(listedCount >= highZoomCount, 'the full result count must include routes without drawable geometry');
 	assert((await routePanel.locator('h3').innerText()).includes(`${listedCount} 条`), 'high zoom heading must count the full route list');
 	assert(await listedRoutes.count() > 0, 'the first page must expose matching routes');
-	const destinationInput = routePanel.locator('input[type="search"]');
+	const destinationInput = routePanel.getByRole('searchbox', { name: '筛选目的地', exact: true });
 	await destinationInput.fill('江门');
 	await destinationInput.press('Enter');
 	const jiangmenPaths = await detailLines.evaluateAll((paths) => paths.map((path) => path.dataset.busDestination));
@@ -258,7 +258,7 @@ try {
 	}
 
 	// 用户视角：带着"广州去龙门县永汉"来，搜索框要能直接找到经过永汉的线路。
-	const searchBox = page.locator('aside input[type="search"]').first();
+	const searchBox = page.getByRole('searchbox', { name: '筛选目的地', exact: true });
 	await searchBox.fill("永汉");
 	await searchBox.press('Enter');
 	await page.waitForTimeout(900);

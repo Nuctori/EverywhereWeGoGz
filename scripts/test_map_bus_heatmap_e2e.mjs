@@ -115,7 +115,7 @@ try {
     await heat.waitFor();
     if (viewport.width > 640) {
       const panel = page.locator('[data-bus-panel]');
-      const filter = panel.locator('input[type=search]');
+      const filter = panel.getByRole('searchbox', { name: '筛选目的地', exact: true });
       await filter.fill('佛山');
       await filter.press('Enter');
       await map.locator('path[data-bus-line="高频"]').waitFor({ state: 'detached' });

@@ -67,8 +67,10 @@ try {
         await departure.getByRole('checkbox', { name: addedCity, exact: true }).uncheck();
         assert.equal(await departure.locator('input:checked').count(), allCities.length - 1, 'an explicit subset must not follow select-all intent');
         await departure.getByRole('checkbox', { name: addedCity, exact: true }).check();
-        const search = dialog.locator('aside input[type="search"]');
+        const search = dialog.getByRole('searchbox', { name: '筛选目的地', exact: true });
         await search.fill('广州');
+        await search.press('Enter');
+        await map.locator('[data-bus-origin="云浮市"]').first().waitFor({ state: 'attached' });
         assert(await lines.locator('xpath=self::*[@data-bus-origin="云浮市"]').count() > 0, 'select all must expose routes from the newly loaded city');
         await search.fill('');
         await dialog.getByRole('button', { name: '我的城市', exact: true }).click();
@@ -96,8 +98,9 @@ try {
       await map.locator('.leaflet-control-zoom-in').click();
       await page.waitForFunction((previous) => Number(document.querySelector('[role="dialog"] [data-map-zoom]')?.dataset.mapZoom) > previous, zoom);
       const afterZoom = await map.evaluate(retained);
-      const search = dialog.locator('aside input[type="search"]');
+      const search = dialog.getByRole('searchbox', { name: '筛选目的地', exact: true });
       await search.fill('江门');
+      await search.press('Enter');
       const filtered = await lines.count();
       const afterFilter = await map.evaluate(retained);
       assert(filtered > 0 && filtered < count, `expected narrower result, got ${filtered} from ${count}`);
