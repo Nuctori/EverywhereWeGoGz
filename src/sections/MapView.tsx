@@ -940,7 +940,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     const map = mapRef.current;
     const provider = MAP_TILE_PROVIDERS[providerIndex];
     if (!map || !provider || journeyOpen) return;
-    const popup = L.popup({ closeButton: false, maxWidth: 180 });
+    const popup = L.popup({ closeButton: false, maxWidth: 180, className: 'bus-here-popup' });
     busHerePopup.current = popup;
     const showBusHere = (point: L.LatLng) => {
       const { lat, lng } = point.wrap();
@@ -1564,7 +1564,8 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
 
   const mapSurface = (
     <div className={`relative overflow-hidden rounded-[22px] bg-[#f4f0e8] ${selectedBusLine || selectedStop ? 'max-sm:[&>[data-bus-panel]]:hidden' : ''} ${expanded ? (journeyOpen ? 'h-full' : 'h-full min-h-[280px]') : embedded ? 'h-[250px] sm:h-[280px]' : 'h-[280px] sm:h-[320px]'}`}>
-      <div ref={mapElementRef} className="h-full w-full" aria-label="旅行目的地地图" />
+      {/* While picking a destination let the Leaflet popup sit above the toolbar and sheet. */}
+      <div ref={mapElementRef} className="h-full w-full has-[.bus-here-popup]:z-[1003]" aria-label="旅行目的地地图" />
       <div className="absolute left-3 top-3 z-[1000] hidden rounded-full border border-white/80 bg-white/90 px-3 py-1.5 text-xs font-medium text-stone-700 shadow-sm backdrop-blur sm:block">
         滚轮缩放 · 放大后显示更细地点
       </div>
