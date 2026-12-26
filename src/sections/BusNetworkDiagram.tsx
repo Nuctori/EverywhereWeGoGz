@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, ArrowRight, ChevronRight, MapPinned, Network, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, MapPinned, Search } from 'lucide-react';
 import type { BusLine } from '@/types/bus';
 import { aggregateBusNetwork } from '@/lib/bus-network';
 import { buildBusNetworkDiagramLayout, type Direction } from '@/lib/bus-network-diagram-layout';
@@ -8,106 +8,122 @@ type Props = {
   lines: BusLine[];
   originCity?: string;
   incomplete: boolean;
+  loading: boolean;
+  onRetry: () => void;
   onSelectLine: (line: BusLine) => void;
   onClose: () => void;
 };
 
+const clock = (time: string) => time.replace(/^(\d\d:\d\d):00$/, '$1');
+const pageSize = 12;
+
+function Schedule({ line, onSelectLine }: { line: BusLine; onSelectLine: Props['onSelectLine'] }) {
+  const [expanded, setExpanded] = useState(false);
+  const times = line.departTimes;
+  return <article className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
+    <h4 className="break-words text-[15px] font-semibold leading-snug">{line.name}</h4>
+    <p className="mt-1 text-xs leading-5 text-slate-500">{[line.supplierLabel || line.carrier, line.date, line.durationText].filter(Boolean).join(' · ')}</p>
+    <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2 text-sm tabular-nums">
+      {times.length ? <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+        className="flex min-h-10 items-center gap-2 rounded-lg text-teal-800 hover:bg-teal-50">
+        <strong className="text-base">{clock(times[0])}{times.length > 1 && ` – ${clock(times[times.length - 1])}`}</strong>
+        <span className="text-xs">{expanded ? '收起' : `${times.length} 个时刻`}</span><ChevronDown size={14} className={expanded ? 'rotate-180' : ''} />
+      </button> : <span className="text-xs text-slate-500">未提供发车时刻</span>}
+      <button type="button" aria-label={`在地图查看站点：${line.name}`} onClick={() => onSelectLine(line)} className="inline-flex min-h-10 items-center gap-1 text-xs font-semibold text-slate-600 hover:text-teal-800"><MapPinned size={15} />看站点</button>
+    </div>
+    {expanded && <div className="mt-1 grid grid-cols-[repeat(auto-fill,minmax(58px,1fr))] gap-1.5 border-t border-dashed border-slate-200 pt-3 text-center text-sm tabular-nums text-teal-900">
+      {times.map((time, i) => <span key={i} className="rounded-md bg-teal-50 py-1">{clock(time)}</span>)}
+    </div>}
+  </article>;
+}
+
 function Timetable({ lines, title, onSelectLine }: Pick<Props, 'lines' | 'onSelectLine'> & { title: string }) {
   const [query, setQuery] = useState('');
-  const [limit, setLimit] = useState(30);
+  const [page, setPage] = useState(0);
   const matches = useMemo(() => {
     const text = query.trim().toLowerCase();
     return !text ? lines : lines.filter(line => [line.name, line.carrier, line.supplierLabel, line.originCity, line.destinationCity]
       .some(value => value?.toLowerCase().includes(text)) || line.stops.some(stop => stop.name.toLowerCase().includes(text)));
   }, [lines, query]);
-  return <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-50 px-3 pb-4 sm:px-5">
-    <div className="sticky top-0 z-10 bg-slate-50 py-3">
-      <h3 className="text-base font-bold text-slate-900">{title}</h3>
-      <div className="mt-2 flex items-center gap-2">
+  const pages = Math.ceil(matches.length / pageSize);
+  const current = Math.max(0, Math.min(page, pages - 1));
+  return <div className="flex min-h-0 flex-1 flex-col bg-slate-50 px-3 sm:px-5">
+    <div className="shrink-0 py-3">
+      <div className="flex items-center justify-between gap-2"><h3 className="text-lg font-bold">{title}</h3><span aria-live="polite" className="text-xs text-slate-600">{matches.length} 条线路</span></div>
+      <label className="mt-2 flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 focus-within:border-teal-600">
+        <Search size={16} className="text-slate-400" />
         <input type="search" aria-label="搜索线路或站点" placeholder="查线路、车站或运营方" value={query}
-          onChange={event => { setQuery(event.target.value); setLimit(30); }}
-          className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
-        <span className="text-xs text-slate-500">{matches.length} 条</span>
-      </div>
+          onChange={event => { setQuery(event.target.value); setPage(0); }} className="min-w-0 flex-1 py-2 outline-none sm:text-sm" />
+      </label>
     </div>
-    {matches.length === 0 && <p className="py-8 text-center text-sm text-slate-500">没有匹配的线路</p>}
-    {matches.slice(0, limit).map(line => <article key={line.id} className="mb-2 rounded-xl border border-slate-200 bg-white p-3">
-      <h4 className="break-words text-sm font-semibold text-slate-900">{line.name}</h4>
-      <p className="mt-1 text-xs text-slate-500">{[line.supplierLabel || line.carrier, line.date, line.durationText].filter(Boolean).join(' · ')}</p>
-      <div className="my-3 flex flex-wrap gap-1.5 text-xs tabular-nums text-teal-900">
-        {line.departTimes.length ? line.departTimes.map((time, i) => <span key={i} className="rounded-md bg-teal-50 px-2 py-1">{time.replace(/^(\d{2}:\d{2}):00$/, '$1')}</span>) : '未提供发车时刻'}
-      </div>
-      <button type="button" onClick={() => onSelectLine(line)} className="inline-flex items-center gap-1 text-xs font-semibold text-sky-800 hover:underline"><MapPinned size={14} />在地图查看站点</button>
-    </article>)}
-    {matches.length > limit && <button type="button" className="w-full rounded-lg bg-white py-3 text-sm text-teal-800" onClick={() => setLimit(limit + 30)}>加载更多（剩余 {matches.length - limit} 条）</button>}
+    <div key={`${current}:${query}`} className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain pb-2">
+      {!matches.length && <p className="py-8 text-center text-sm text-slate-500">没有匹配的线路</p>}
+      {matches.slice(current * pageSize, (current + 1) * pageSize).map(line => <Schedule key={line.id} line={line} onSelectLine={onSelectLine} />)}
+    </div>
+    {pages > 1 && <nav aria-label="时刻表分页" className="flex shrink-0 items-center justify-between border-t border-slate-200 text-sm font-medium text-teal-800">
+      <button type="button" className="min-h-11 px-2 disabled:text-slate-400" disabled={!current} onClick={() => setPage(current - 1)}>上一页</button>
+      <span className="text-xs tabular-nums text-slate-600">{current + 1} / {pages}</span>
+      <button type="button" className="min-h-11 px-2 disabled:text-slate-400" disabled={current + 1 >= pages} onClick={() => setPage(current + 1)}>下一页</button>
+    </nav>}
   </div>;
 }
 
-export function BusNetworkDiagram({ lines, originCity, incomplete, onSelectLine, onClose }: Props) {
+export function BusNetworkDiagram({ lines, originCity, incomplete, loading, onRetry, onSelectLine, onClose }: Props) {
   const layout = useMemo(() => buildBusNetworkDiagramLayout(aggregateBusNetwork(lines)), [lines]);
   const [direction, setDirection] = useState<Direction>('outbound');
   const [city, setCity] = useState(originCity);
   const [selection, setSelection] = useState<string | null>(null);
-  const [other, setOther] = useState(!layout.outbound.length);
+  const [other, setOther] = useState(false);
   const hubs = layout[direction];
   const hub = hubs.find(item => item.city === city) ?? hubs[0];
   const active = hub?.branches.find(item => item.key === selection) ?? hub?.branches[0];
   const outbound = direction === 'outbound';
   const Arrow = outbound ? ArrowRight : ArrowLeft;
-  const showDetails = other || selection !== null;
+  const showOther = other || !hub;
 
   return <section aria-label="城际线网图" className="absolute inset-0 z-[1003] flex flex-col overflow-hidden bg-white text-slate-900">
-    <header className="flex shrink-0 items-center gap-2 bg-slate-900 px-3 py-2 text-white sm:px-5">
-      <Network size={19} className="text-teal-300" />
-      <h2 className="mr-auto text-sm font-semibold">城际线网</h2>
-      {layout.other.length > 0 && <button type="button" aria-pressed={other} onClick={() => { setOther(!other); setSelection(null); }}
-        className="rounded-lg bg-white/10 px-2 py-2 text-xs hover:bg-white/20">{other ? '返回线网' : `其他线路 ${layout.other.length}`}</button>}
-      <button type="button" onClick={onClose} aria-label="关闭城际线网" className="rounded-full p-2 hover:bg-white/15"><X size={18} /></button>
+    <header className="flex shrink-0 items-center justify-between gap-2 bg-teal-950 px-3 py-2 text-sm text-white sm:px-5">
+      <button type="button" onClick={onClose} aria-label="关闭城际线网" className="flex min-h-10 items-center gap-1 text-teal-100 hover:text-white"><ArrowLeft size={16} />地图</button>
+      <div className="flex rounded-xl bg-white/10 p-1 text-xs font-semibold">
+        {([false, true] as const).map(mode => <button type="button" key={String(mode)} disabled={mode ? !layout.other.length : !hub} aria-pressed={showOther === mode} onClick={() => setOther(mode)}
+          className="min-h-9 rounded-lg px-3 disabled:opacity-40 aria-pressed:bg-white aria-pressed:text-teal-950">{mode ? `其他线路 ${layout.other.length}` : '城际线网'}</button>)}
+      </div>
     </header>
-    {other ? <>
-      <p className="px-4 py-2 text-xs text-slate-600">{layout.other.length - layout.localCount} 条缺少城市信息，{layout.localCount} 条为同城线路，未绘入城际图。</p>
+    {showOther ? <>
+      <p className="px-4 py-2 text-xs text-slate-600">{layout.other.length - layout.localCount} 条缺少城市信息，{layout.localCount} 条为同城线路。</p>
       <Timetable title="其他线路" lines={layout.other} onSelectLine={onSelectLine} />
-    </> : hub && active ? <div className="flex min-h-0 flex-1">
-      <div className={`${showDetails ? 'hidden md:flex' : 'flex'} w-full flex-col border-r border-slate-200 md:w-[44%]`}>
-        <div className="flex items-center gap-2 border-b border-slate-100 p-3">
-          <select aria-label="中心城市" className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white p-2 text-sm font-semibold" value={hub.city}
+    </> : hub && active && <div className="flex min-h-0 flex-1">
+      <div className={`${selection ? 'hidden md:flex' : 'flex'} w-full flex-col border-r border-slate-200 md:w-[38%]`}>
+        <div className="flex items-center gap-2 p-3">
+          <select aria-label="中心城市" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white p-2 font-semibold" value={hub.city}
             onChange={event => { setCity(event.target.value); setSelection(null); }}>
-            {hubs.map(item => <option key={item.city} value={item.city}>{item.city} · {item.branches.length} 城</option>)}
+            {hubs.map(item => <option key={item.city} value={item.city}>{item.city}</option>)}
           </select>
-          <div className="flex rounded-lg bg-slate-100 p-1">
+          <div className="flex rounded-xl bg-slate-100 p-1">
             {(['outbound', 'inbound'] as const).map(mode => <button type="button" key={mode} aria-pressed={direction === mode}
               onClick={() => { setCity(hub.city); setDirection(mode); setSelection(null); }}
-              className="rounded-md px-3 py-1.5 text-xs font-semibold text-slate-600 disabled:opacity-40 aria-pressed:bg-white aria-pressed:text-teal-800 aria-pressed:shadow-sm">{mode === 'outbound' ? '出发' : '到达'}</button>)}
+              className="rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 aria-pressed:bg-white aria-pressed:text-teal-800 aria-pressed:shadow-sm">{mode === 'outbound' ? '出发' : '到达'}</button>)}
           </div>
         </div>
-        <div key={`${hub.city}-${direction}`} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3 sm:px-5">
-          <div className="relative flex items-center gap-3 py-3">
-            <span className="ml-1 size-5 rounded-full border-[5px] border-teal-700 bg-white" />
-            <strong className="text-lg">{hub.city}</strong><span className="text-xs text-slate-500">{hub.count} 条线路 · {outbound ? '直达' : '来自'} {hub.branches.length} 城</span>
-          </div>
-          {hub.branches.map((branch, index) => {
+        <div className="flex items-center justify-between border-b border-slate-100 px-4 pb-3 text-xs text-slate-500"><span>{outbound ? '直达' : '来自'} {hub.branches.length} 城 · {hub.count} 条线路</span><span>线路 / 发车时刻</span></div>
+        <div key={`${hub.city}-${direction}`} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+          {hub.branches.map(branch => {
             const selected = branch.key === active.key;
-            const last = index === hub.branches.length - 1;
-            return <button type="button" key={branch.key} onClick={() => setSelection(branch.key)} aria-pressed={selected}
-              className="group flex w-full items-center text-left">
-              <svg width="66" height="54" className="shrink-0 overflow-visible" aria-hidden="true">
-                <path d={`M14 ${index ? 0 : -18} V${last ? 15 : 54}`} stroke="#0f766e" strokeWidth="5" />
-                <path d="M14 14 Q14 27 27 27 H54" stroke={selected ? '#ea580c' : '#0f766e'} strokeWidth="4" fill="none" />
-                <circle cx="54" cy="27" r="6" fill="white" stroke={selected ? '#ea580c' : '#0f766e'} strokeWidth="3" />
-              </svg>
-              <span className={`flex min-w-0 flex-1 items-center gap-1 rounded-xl px-2 py-3 group-hover:bg-slate-100 ${selected ? 'bg-orange-50 text-orange-900' : ''}`}>
-                <Arrow size={14} className="shrink-0" /><strong className="mr-auto text-sm">{outbound ? branch.destinationCity : branch.originCity}</strong>
-                <span className="shrink-0 text-xs tabular-nums text-slate-600">{branch.lineCount} 条 · {branch.tripCount} 时刻</span><ChevronRight size={14} />
-              </span>
+            return <button type="button" key={branch.key} onClick={() => { setCity(hub.city); setSelection(branch.key); }} aria-pressed={selected}
+              className="flex min-h-14 w-full items-center gap-2 rounded-xl px-3 text-left hover:bg-slate-50 md:aria-pressed:bg-teal-50 md:aria-pressed:text-teal-900">
+              <Arrow size={16} className="shrink-0 text-teal-700" /><strong className="mr-auto text-[15px]">{outbound ? branch.destinationCity : branch.originCity}</strong>
+              <span className="w-[42%] text-right text-xs tabular-nums text-slate-600">{branch.lineCount} 条 · {branch.tripCount} 时刻
+                <span aria-hidden="true" className="mt-1.5 block h-1 overflow-hidden rounded-full bg-slate-100"><span className="block h-full rounded-full bg-teal-600" style={{ width: `${100 * branch.tripCount / Math.max(1, hub.branches[0].tripCount)}%` }} /></span>
+              </span><ChevronRight size={14} className="text-slate-400" />
             </button>;
           })}
         </div>
       </div>
-      <div className={`${showDetails ? 'flex' : 'hidden md:flex'} min-w-0 flex-1 flex-col`}>
-        <button type="button" onClick={() => setSelection(null)} className="flex items-center gap-1 px-3 py-2 text-xs text-teal-800 md:hidden"><ArrowLeft size={15} />返回{hub.city}线网</button>
+      <div className={`${selection ? 'flex' : 'hidden md:flex'} min-w-0 flex-1 flex-col`}>
+        <button type="button" onClick={() => setSelection(null)} className="flex min-h-10 items-center gap-1 px-3 text-sm text-teal-800 md:hidden"><ArrowLeft size={15} />返回{hub.city}线网</button>
         <Timetable key={active.key} title={`${active.originCity} → ${active.destinationCity}`} lines={active.lines} onSelectLine={onSelectLine} />
       </div>
-    </div> : <p className="m-auto text-sm">暂无可绘制的城际线路</p>}
-    <p className="shrink-0 border-t border-slate-200 px-3 py-2 text-[11px] text-slate-500">{incomplete && '部分数据源未加载。'}直达关系示意，非行车轨迹。时刻按线路累计，非实时班次。</p>
+    </div>}
+    <p role="status" className="shrink-0 border-t border-slate-200 px-3 py-2 text-xs text-slate-500">{loading ? '正在补充线路…' : incomplete && <button type="button" className="mr-2 text-teal-800 underline" onClick={onRetry}>部分线路未加载，重试</button>}时刻来自线路快照，非实时班次。</p>
   </section>;
 }

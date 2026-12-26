@@ -37,7 +37,12 @@ export function useBusLines(enabled: boolean) {
     loadingRef.current = true;
     setState((current) => ({ ...current, loading: true, error: null }));
 
+    let worker: Worker | undefined;
     try {
+      try {
+        worker = new Worker(new URL('./bus-catalog.worker.ts', import.meta.url), { type: 'module' });
+        worker.onerror = () => { worker?.terminate(); worker = undefined; };
+      } catch { /* Restricted webviews can still validate on the main thread. */ }
       // A source is only published after decoding and validating its complete body.
       async function readSource(file: string, signal: AbortSignal): Promise<BusLineData> {
         const response = await fetch(getDataUrl(file), { signal });
@@ -45,7 +50,33 @@ export function useBusLines(enabled: boolean) {
           void response.body?.cancel();
           throw new Error(`加载线路明细失败（${response.status}）`);
         }
-        return busLineDataSchema.parse(await response.json());
+        const bytes = await response.arrayBuffer();
+        if (signal.aborted) throw signal.reason;
+        const parseHere = () => busLineDataSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
+        if (!worker) return parseHere();
+        const decoder = worker;
+        return new Promise<BusLineData>((resolve, reject) => {
+          function cleanup() {
+            decoder.removeEventListener('message', receive);
+            decoder.removeEventListener('error', fallback);
+            signal.removeEventListener('abort', cancel);
+          }
+          function receive({ data }: MessageEvent) {
+            if (data.file !== file) return;
+            cleanup();
+            if (data.error) reject(new Error(data.error));
+            else resolve(data.catalog);
+          }
+          function fallback() {
+            cleanup();
+            resolve(Promise.resolve().then(parseHere));
+          }
+          function cancel() { cleanup(); reject(signal.reason); }
+          decoder.addEventListener('message', receive);
+          decoder.addEventListener('error', fallback);
+          signal.addEventListener('abort', cancel, { once: true });
+          decoder.postMessage({ file, bytes });
+        });
       }
       const [primary, ...extras] = await withRequestDeadline(controller.signal, 12_000, (signal) => {
         const primary = readSource('bus-lines.json', signal).then((data) => {
@@ -81,6 +112,8 @@ export function useBusLines(enabled: boolean) {
         loading: false,
         error: error instanceof Error ? error.message : '加载线路明细失败',
       }));
+    } finally {
+      worker?.terminate();
     }
   }, []);
 

@@ -339,8 +339,11 @@ function BusRoutePanel({
   const resultsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (resultsRef.current) resultsRef.current.scrollTop = 0;
-    if (selectedRoute) setCollapsed(false);
   }, [trimmedQuery, selectedRoute, selectedOrigins, selectedDestinations]);
+  const selectRoute = (route: BusRoute) => {
+    setCollapsed(false);
+    onSelect(route);
+  };
   const hasDraft = normalizeBusDestination(draftQuery) !== trimmedQuery;
   // 注意：文件顶部从 lucide-react 引入了 Map 图标，这里不能用 `new Map()`
   // （会解析成图标组件）。城市索引按 cityId 存成普通对象即可。
@@ -567,7 +570,7 @@ function BusRoutePanel({
                   <button
                     key={route.id}
                     type="button"
-                    onClick={() => onSelect(route)}
+                    onClick={() => selectRoute(route)}
                     className="flex w-full items-center justify-between gap-3 rounded-xl border border-stone-200 bg-white px-3 py-2 text-left transition-colors hover:border-sky-300 hover:bg-sky-50/60"
                   >
                     <span className="min-w-0">
@@ -622,7 +625,7 @@ function BusRoutePanel({
                     <button
                       key={route.id}
                       type="button"
-                      onClick={() => onSelect(route)}
+                      onClick={() => selectRoute(route)}
                       className="flex w-full items-center justify-between gap-3 rounded-xl border border-stone-200 bg-white px-3 py-2 text-left transition-colors hover:border-sky-300 hover:bg-sky-50/60"
                     >
                       <span className="min-w-0">
@@ -683,7 +686,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   const [busLayerEnabled, setBusLayerEnabled] = useState(false);
   const [selectedBusRoute, setSelectedBusRoute] = useState<BusRoute | null>(null);
   const { data: busData, loading: busLoading, error: busError, retry: retryBusRoutes } = useBusRoutes(busLayerEnabled);
-  const { data: busLineData, loading: busLinesLoading, error: busLinesError, incomplete: busLinesIncomplete, retry: retryBusLines } = useBusLines(busLayerEnabled);
+  const { data: busLineData, loading: busLinesLoading, error: busLinesError, incomplete: busLinesIncomplete, retry: retryBusLines } = useBusLines(busLayerEnabled || networkDiagramOpen);
   const [journeyOpen, setJourneyOpen] = useState(false);
   const [journeyPreview, setJourneyPreview] = useState<BusJourney | null>(null);
   const [mapDestination, setMapDestination] = useState<BusPlace>();
@@ -1135,13 +1138,19 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     const overviewPane = map.getPane('busOverview') ?? map.createPane('busOverview');
     overviewPane.dataset.busOverviewPane = '';
     overviewPane.style.zIndex = '395';
+    let drawnLevel: ReturnType<typeof busMapLevel> | undefined;
     const render = () => {
-      stopLayer.clearLayers();
       const zoom = map.getZoom();
       throughPane.style.opacity = String(busThroughPaneOpacity(zoom));
       const level = busMapLevel(zoom, Boolean(focusedBusLine));
       overviewPane.style.opacity = String(level === 'overview' && showHeatLegend
         ? 0.09 : busLineOpacity(level === 'overview' ? 'overview' : 'routes', zoom, false));
+      // Leaflet already reprojects full paths and focused markers on pan/zoom.
+      // Only clipped views and street-level stop selection depend on screen pixels.
+      if (drawnLevel === level && (focusedBusLine || (selectedStop && stopAssociations.length)
+        || (hasCityFilter && level !== 'stops'))) return;
+      drawnLevel = level;
+      stopLayer.clearLayers();
       const size = map.getSize();
       const viewport = L.bounds(L.point(0, 0), size);
       const center = size.divideBy(2);
@@ -1307,7 +1316,9 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
       if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); });
     };
     map.on('moveend', scheduleRender);
-    const panelObserver = panel && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleRender) : null;
+    const panelObserver = panel && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => {
+      if (drawnLevel === 'stops') scheduleRender();
+    }) : null;
     if (panel) panelObserver?.observe(panel);
     // Layer switches must synchronously restore the matching heat/route opacity.
     render();
@@ -1453,7 +1464,14 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     )).filter((point) => point != null);
     if (points.length < 2) return;
     const bounds = L.latLngBounds(points);
-    if (bounds.isValid()) map.fitBounds(bounds.pad(0.2), { maxZoom: 12, animate: false });
+    if (!bounds.isValid()) return;
+    const size = map.getSize();
+    const mobile = window.matchMedia('(max-width: 639px)').matches;
+    map.fitBounds(bounds.pad(0.1), {
+      maxZoom: 12, animate: false,
+      paddingTopLeft: [12, Math.min(104, size.y * 0.18)],
+      paddingBottomRight: mobile ? [12, size.y * 0.5] : [Math.min(360, size.x * 0.38) + 24, 16],
+    });
   };
 
   useEffect(() => {
@@ -1491,7 +1509,6 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
     setJourneyOpen(false);
     setJourneyPreview(null);
     setNetworkDiagramOpen((open) => !open);
-    if (!busLayerEnabled) setBusLayerEnabled(true);
   };
 
   const openExpandedMap = () => {
@@ -1500,7 +1517,7 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   };
 
   const mapSurface = (
-    <div className={`relative overflow-hidden rounded-[22px] bg-[#f4f0e8] ${expanded ? (journeyOpen ? 'h-full' : 'h-full min-h-[280px]') : embedded ? 'h-[250px] sm:h-[280px]' : 'h-[280px] sm:h-[320px]'}`}>
+    <div className={`relative overflow-hidden rounded-[22px] bg-[#f4f0e8] ${selectedBusLine || selectedStop ? 'max-sm:[&>[data-bus-panel]]:hidden' : ''} ${expanded ? (journeyOpen ? 'h-full' : 'h-full min-h-[280px]') : embedded ? 'h-[250px] sm:h-[280px]' : 'h-[280px] sm:h-[320px]'}`}>
       <div ref={mapElementRef} className="h-full w-full" aria-label="旅行目的地地图" />
       <div className="absolute left-3 top-3 z-[1000] hidden rounded-full border border-white/80 bg-white/90 px-3 py-1.5 text-xs font-medium text-stone-700 shadow-sm backdrop-blur sm:block">
         滚轮缩放 · 放大后显示更细地点
@@ -1650,7 +1667,10 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
         lines={busLineData.routes}
         originCity={selectedOrigins.length === 1 ? selectedOrigins[0] : undefined}
         incomplete={busLinesIncomplete}
+        loading={busLinesLoading}
+        onRetry={retryBusLines}
         onSelectLine={(line) => {
+          setBusLayerEnabled(true);
           setNetworkDiagramOpen(false);
           if (!visibleBusLines.includes(line)) {
             setOriginOverride(line.originCity ? [line.originCity] : []);
