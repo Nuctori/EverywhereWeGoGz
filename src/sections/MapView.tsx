@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import './MapToolbar.css';
 import { ArrowUpRight, Bus, Map, MapPinned, RefreshCw, X } from 'lucide-react';
 import { useMapTours, type MapTourLocation } from '@/hooks/use-map-tours';
 import { useBusRoutes } from '@/hooks/use-bus-routes';
@@ -1563,15 +1564,15 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
   };
 
   const mapSurface = (
-    <div className={`relative overflow-hidden rounded-[22px] bg-[#f4f0e8] ${selectedBusLine || selectedStop ? 'max-sm:[&>[data-bus-panel]]:hidden' : ''} ${expanded ? (journeyOpen ? 'h-full' : 'h-full min-h-[280px]') : embedded ? 'h-[250px] sm:h-[280px]' : 'h-[280px] sm:h-[320px]'}`}>
+    <div className={`destination-map relative overflow-hidden rounded-[22px] bg-[#f4f0e8] ${selectedBusLine || selectedStop ? 'max-sm:[&>[data-bus-panel]]:hidden' : ''} ${expanded ? (journeyOpen ? 'h-full' : 'h-full min-h-[280px]') : embedded ? 'h-[250px] sm:h-[280px]' : 'h-[280px] sm:h-[320px]'}`}>
       {/* While picking a destination let the Leaflet popup sit above the toolbar and sheet. */}
       <div ref={mapElementRef} className="h-full w-full has-[.bus-here-popup]:z-[1003]" aria-label="旅行目的地地图" />
-      <div className="absolute left-3 top-3 z-[1000] hidden rounded-full border border-white/80 bg-white/90 px-3 py-1.5 text-xs font-medium text-stone-700 shadow-sm backdrop-blur sm:block">
+      <div className="map-zoom-hint pointer-events-none absolute right-3 top-3 z-[1000] hidden rounded-full border border-white/80 bg-white/90 px-3 py-1.5 text-xs font-medium text-stone-700 shadow-sm backdrop-blur sm:block">
         滚轮缩放 · 放大后显示更细地点
       </div>
-      <div className={`absolute left-14 top-2 z-[1000] flex max-w-[calc(100%-4rem)] sm:max-w-[calc(100%-1rem)] flex-col items-start gap-1.5 sm:left-3 sm:top-12 ${journeyOpen ? 'max-sm:hidden' : ''}`}>
+      <div className={`absolute left-14 top-2.5 z-[1000] flex max-w-[calc(100%-4rem)] flex-col items-start gap-1.5 ${journeyOpen ? 'max-sm:hidden' : ''}`}>
         {/* 旅行团和站点巴士是同一张地图上的两个可选图层，可以同时打开 */}
-        <div className="flex items-center gap-1.5 max-sm:[&>button]:min-h-10">
+        <div className="map-layer-buttons flex items-center gap-1.5 whitespace-nowrap max-sm:[&>button]:min-h-10">
           <button
             type="button"
             onClick={() => setTourLayerEnabled((current) => !current)}
@@ -1582,18 +1583,20 @@ export function MapView({ expanded, onExpandedChange, embedded = false }: MapVie
               : 'inline-flex items-center gap-1.5 rounded-full border border-white/80 bg-white/90 px-3 py-1.5 text-xs font-medium text-stone-700 shadow-sm backdrop-blur transition hover:border-orange-200 hover:text-orange-700'}
           >
             <MapPinned className="h-3.5 w-3.5" />
-            <span className="sm:hidden">旅行团</span><span className="hidden sm:inline">{tourLayerEnabled ? `旅行团 · ${visiblePlaces.length} 个点` : '显示旅行团'}</span>
+            <span className="map-short">旅行团</span><span className="map-long">{tourLayerEnabled ? `旅行团 · ${visiblePlaces.length} 个点` : '显示旅行团'}</span>
           </button>
           <button
             type="button"
             onClick={toggleBusLayer}
+            aria-label={busLayerEnabled ? '站点巴士' : '点亮巴士线路'}
             aria-pressed={busLayerEnabled}
             className={busLayerEnabled
               ? 'inline-flex items-center gap-1.5 rounded-full border border-sky-300 bg-sky-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm transition'
               : 'inline-flex items-center gap-1.5 rounded-full border border-white/80 bg-white/90 px-3 py-1.5 text-xs font-medium text-stone-700 shadow-sm backdrop-blur transition hover:border-sky-200 hover:text-sky-700'}
           >
             <Bus className="h-3.5 w-3.5" />
-            {busLayerEnabled ? <>站点巴士<span className="hidden sm:inline">{busData ? ` · ${busData.routes.length} 条线路` : ''}</span></> : '点亮巴士线路'}
+            <span className="map-short">站点巴士</span>
+            <span className="map-long">{busLayerEnabled ? `站点巴士${busData ? ` · ${busData.routes.length} 条线路` : ''}` : '点亮巴士线路'}</span>
           </button>
           <button
             type="button"

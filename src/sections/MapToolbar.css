@@ -1,0 +1,31 @@
+.destination-map {
+  container: destination-map / inline-size;
+}
+
+.map-layer-buttons .map-short {
+  display: none;
+}
+
+@container destination-map (width < 700px) {
+  .destination-map .map-zoom-hint { display: none; }
+}
+
+@container destination-map (width < 520px) {
+  .map-layer-buttons .map-long { display: none; }
+  .map-layer-buttons .map-short { display: inline; }
+  .map-layer-buttons > button {
+    justify-content: center;
+    gap: 4px;
+    padding-inline: 8px;
+    min-height: 36px;
+  }
+}
+
+@container destination-map (width < 320px) {
+  .map-layer-buttons > button { padding-inline: 7px; }
+  .map-layer-buttons > button > svg { display: none; }
+}
+
+@container destination-map (width < 260px) {
+  .map-layer-buttons { flex-wrap: wrap; max-width: 100%; }
+}
