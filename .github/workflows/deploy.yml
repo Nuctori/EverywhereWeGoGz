@@ -88,6 +88,7 @@ jobs:
       - name: Verify bus catalogs, network and map contracts
         run: |
           node --test scripts/test_refresh_bus_data.mjs
+          python scripts/test_public_bus.py
           npm run test:bus-routes
           npm run test:bus-lines
           npm run test:bus-lines-cyw

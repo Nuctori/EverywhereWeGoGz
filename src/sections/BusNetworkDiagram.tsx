@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, MapPinned, Search } from 'lucide-react';
 import type { BusLine } from '@/types/bus';
 import { aggregateBusNetwork } from '@/lib/bus-network';
@@ -18,6 +18,7 @@ type Props = {
 
 const clock = (time: string) => time.replace(/^(\d\d:\d\d):00$/, '$1');
 const pageSize = 12;
+const PublicBusGuide = lazy(() => import('./PublicBusGuide'));
 
 function Schedule({ line, onSelectLine }: { line: BusLine; onSelectLine: Props['onSelectLine'] }) {
   const [expanded, setExpanded] = useState(false);
@@ -95,6 +96,7 @@ export function BusNetworkDiagram({ lines, originCity, incomplete, loading, onRe
   const [city, setCity] = useState(originCity);
   const [selection, setSelection] = useState<string | null>(null);
   const [other, setOther] = useState(false);
+  const [guide, setGuide] = useState(false);
   const hubs = layout[direction];
   const hub = hubs.find(item => item.city === city) ?? hubs[0];
   const active = hub?.branches.find(item => item.key === selection) ?? hub?.branches[0];
@@ -106,11 +108,12 @@ export function BusNetworkDiagram({ lines, originCity, incomplete, loading, onRe
     <header className="flex shrink-0 items-center justify-between gap-2 bg-teal-950 px-3 py-2 text-sm text-white sm:px-5">
       <button type="button" onClick={onClose} aria-label="关闭城际线网" className="flex min-h-10 items-center gap-1 text-teal-100 hover:text-white"><ArrowLeft size={16} />地图</button>
       <div className="flex rounded-xl bg-white/10 p-1 text-xs font-semibold">
-        {([false, true] as const).map(mode => <button type="button" key={String(mode)} disabled={mode ? !layout.other.length : !hub} aria-pressed={showOther === mode} onClick={() => setOther(mode)}
-          className="min-h-9 rounded-lg px-3 disabled:opacity-40 aria-pressed:bg-white aria-pressed:text-teal-950">{mode ? `其他线路 ${layout.other.length}` : '城际线网'}</button>)}
+        {([false, true] as const).map(mode => <button type="button" key={String(mode)} disabled={mode ? !layout.other.length : !hub} aria-pressed={!guide && showOther === mode} onClick={() => { setGuide(false); setOther(mode); }}
+          className="min-h-9 rounded-lg px-2 disabled:opacity-40 aria-pressed:bg-white aria-pressed:text-teal-950">{mode ? <>其他线路<span className="hidden sm:inline"> {layout.other.length}</span></> : '城际线网'}</button>)}
+        <button type="button" aria-pressed={guide} onClick={() => setGuide(true)} className="min-h-9 rounded-lg px-2 aria-pressed:bg-white aria-pressed:text-teal-950">跨境巴士</button>
       </div>
     </header>
-    {showOther ? <>
+    {guide ? <Suspense fallback={<p role="status" className="m-auto">正在加载官方资料…</p>}><PublicBusGuide /></Suspense> : showOther ? <>
       <p className="px-4 py-2 text-xs text-slate-600">{layout.other.length - layout.localCount} 条缺少城市信息，{layout.localCount} 条为同城线路。</p>
       <Timetable title="其他线路" lines={layout.other} onSelectLine={onSelectLine} />
     </> : hub && active && <div className="flex min-h-0 flex-1">
@@ -145,6 +148,6 @@ export function BusNetworkDiagram({ lines, originCity, incomplete, loading, onRe
         <Timetable key={active.key} title={`${active.originCity} → ${active.destinationCity}`} lines={active.lines} onSelectLine={onSelectLine} />
       </div>
     </div>}
-    <p role="status" className="shrink-0 border-t border-slate-200 px-3 py-2 text-xs text-slate-500">{loading ? '正在补充线路…' : incomplete && <button type="button" className="mr-2 text-teal-800 underline" onClick={onRetry}>部分线路未加载，重试</button>}时刻来自线路快照，非实时班次。</p>
+    <p role="status" className="shrink-0 border-t border-slate-200 px-3 py-2 text-xs text-slate-500">{guide ? '公开资料仅供参考，实际班次及余票以运营商为准。' : <>{loading ? '正在补充线路…' : incomplete && <button type="button" className="mr-2 text-teal-800 underline" onClick={onRetry}>部分线路未加载，重试</button>}时刻来自线路快照，非实时班次。</>}</p>
   </section>;
 }
