@@ -97,7 +97,7 @@ jobs:
           npm run test:bus-journey
           npm run test:bus-heatmap
           npm run test:bus-geometry
-          for suite in network network_diagram map_layer timetable; do
+          for suite in network network_diagram map_layer timetable bay_eta; do
             node --no-warnings --experimental-strip-types --loader ./scripts/ts-alias-loader.mjs "scripts/test_bus_${suite}.ts"
           done
 

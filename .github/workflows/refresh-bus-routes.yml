@@ -45,6 +45,8 @@ jobs:
           python scripts/test_public_bus.py
       - name: Refresh public cross-border guides
         run: python scripts/refresh_public_bus.py ${{ inputs.dry_run && '--dry-run' || '' }}
+      - name: Refresh Hong Kong GTFS routes and Shenzhen airport buses
+        run: python scripts/refresh_bay_transit.py ${{ inputs.dry_run && '--dry-run' || '' }}
       - name: Refresh station directory and authorized exports
         env:
           BUS_QBS_EXPORT_URL: ${{ secrets.BUS_QBS_EXPORT_URL }}
@@ -65,7 +67,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git add -- src/data/public-bus.json src/data/raw_{didi_bus_station_sug,didi_routes_full,qbs_bus_lines,cx_lines,cyw_full,zhihuiba_full}.json \
+          git add -- src/data/{public-bus,hk-routes,sz-airport}.json src/data/raw_{didi_bus_station_sug,didi_routes_full,qbs_bus_lines,cx_lines,cyw_full,zhihuiba_full}.json \
             public/data/bus-routes.json public/data/bus-lines{,-cx,-cyw,-zhd}.json public/data/{cyw,zhd}/{lines,schedule}.json
           if git diff --cached --quiet; then
             echo 'No data changes; no deployment.' >> "$GITHUB_STEP_SUMMARY"

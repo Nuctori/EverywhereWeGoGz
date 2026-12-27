@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { ExternalLink, Search } from 'lucide-react';
 import { bridge, notices, schedules, stations, ticket } from '@/data/public-bus.json';
+import { AirportTransit, LiveTransit } from './BayTransit';
 
 const external = { target: '_blank', rel: 'noopener noreferrer' };
 const link = 'inline-flex items-center gap-1 text-sm font-semibold text-teal-800 hover:underline';
 const card = 'rounded-2xl border border-slate-200 bg-white p-4';
 const areas = [...new Set(stations.data.map(row => row.area))];
-const tabs = ['时刻表', '上下车点', '票价与通告'] as const;
+const tabs = ['实时接驳', '深圳机场', '时刻表', '上下车点', '票价与通告'] as const;
 
 export default function PublicBusGuide() {
   const [tab, setTab] = useState<typeof tabs[number]>('时刻表');
@@ -18,12 +19,14 @@ export default function PublicBusGuide() {
   const results = stations.data.filter(row => row.pickup === pickup && (!area || row.area === area)
     && `${row.area} ${row.name}`.normalize('NFKC').toLowerCase().includes(search));
   return <div className="flex min-h-0 flex-1 flex-col bg-slate-50">
-    <div className="flex shrink-0 justify-center gap-2 border-b border-slate-200 bg-white p-2">
+    <div className="grid shrink-0 grid-cols-5 border-b border-slate-200 bg-white p-1">
       {tabs.map(name => <button key={name} type="button" aria-pressed={name === tab} onClick={() => setTab(name)}
-        className="min-h-10 rounded-xl px-3 text-sm font-semibold text-slate-600 aria-pressed:bg-teal-50 aria-pressed:text-teal-900">{name}</button>)}
+        className="min-h-11 rounded-xl text-xs font-semibold text-slate-600 aria-pressed:bg-teal-50 aria-pressed:text-teal-900 sm:text-sm">{name}</button>)}
     </div>
     <div key={tab} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       <div className="mx-auto max-w-4xl space-y-3 px-3 py-4 sm:px-6">
+        {tab === '实时接驳' && <LiveTransit />}
+        {tab === '深圳机场' && <AirportTransit />}
         {tab === '时刻表' && <>
           <div className="flex items-center justify-between"><h3 className="font-bold">环岛中港通 · 跨境巴士</h3>
             <a {...external} className={link} href={schedules.url}>官网目录<ExternalLink size={14} /></a></div>
