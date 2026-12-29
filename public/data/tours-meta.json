@@ -1,11 +1,11 @@
 {
-  "generatedAt": "2026-12-28T16:24:14.320Z",
-  "latestUpdatedAt": "2026-12-28T12:17:38.648308",
-  "totalRecords": 5777,
-  "listRecords": 5777,
-  "detailFiles": 5777,
+  "generatedAt": "2026-12-29T13:22:44.793Z",
+  "latestUpdatedAt": "2026-12-29T13:22:35.159295",
+  "totalRecords": 5686,
+  "listRecords": 5686,
+  "detailFiles": 5686,
   "sourceStats": {
-    "假日通": 329,
+    "假日通": 238,
     "广东中旅": 1704,
     "康辉": 1091,
     "广州去旅行": 15,
@@ -15,30 +15,30 @@
     "广州康辉": 53
   },
   "destinationStats": {
-    "广西": 45,
-    "广东": 1652,
-    "其他": 1095,
-    "山东": 57,
-    "四川": 124,
+    "广西": 44,
+    "广东": 1617,
+    "其他": 1076,
+    "四川": 122,
     "湖南": 30,
-    "云南": 233,
+    "云南": 231,
     "三亚": 118,
-    "河南": 16,
-    "江西": 36,
-    "张家界": 50,
-    "华东": 133,
-    "贵州": 59,
-    "湖北": 67,
-    "北京": 155,
-    "重庆": 41,
-    "福建": 9,
-    "西安": 120,
-    "青甘": 62,
+    "山东": 51,
+    "河南": 13,
+    "张家界": 48,
+    "贵州": 58,
+    "湖北": 63,
+    "北京": 151,
+    "江西": 33,
     "厦门": 49,
     "桂林": 56,
+    "福建": 8,
+    "华东": 128,
+    "青甘": 61,
+    "重庆": 40,
     "新疆": 172,
     "港澳": 89,
     "内蒙古": 65,
+    "西安": 119,
     "西藏": 56,
     "登封、洛阳": 2,
     "洛阳": 16,
@@ -546,32 +546,32 @@
   "files": {
     "raw": {
       "path": "data/tours.json",
-      "size": 105395202
+      "size": 101825210
     },
     "list": {
       "path": "data/tours-list.json",
-      "size": 30622991
+      "size": 29619124
     },
     "details": {
       "path": "data/tour-details/",
-      "size": 77561060
+      "size": 74676851
     },
     "geoPlaces": {
       "path": "data/geo-places.json",
-      "size": 339806
+      "size": 191128
     },
     "mapIndex": {
       "path": "data/tour-map-index.json",
-      "size": 550644
+      "size": 521559
     },
     "mapCards": {
       "path": "data/tour-map-cards.json",
-      "size": 2331516
+      "size": 2302079
     },
     "mapPlaceCards": {
       "path": "data/tour-map-place-cards/",
-      "files": 513,
-      "chunks": 611
+      "files": 279,
+      "chunks": 375
     }
   }
 }
